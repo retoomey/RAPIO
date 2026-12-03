@@ -48,5 +48,5 @@ applyFast1DMedian_alongRadial(std::shared_ptr<RadialSet> radialSet, int gateWin,
  * @param min_good_percent The minimum percentage 0-1 to return a valid value.
  */
 void
-applyFast1D_accrossRadial(std::shared_ptr<RadialSet> radialSet, int radialWin, float min_good_percent);
+applyFast1D_acrossRadial(std::shared_ptr<RadialSet> radialSet, int radialWin, float min_good_percent);
 } // namespace rapio
