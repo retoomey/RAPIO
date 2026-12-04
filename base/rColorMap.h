@@ -88,6 +88,30 @@ public:
   void
   setSpecialColorStrings(std::string_view missing, std::string_view unavailable);
 
+  /** Get the colormap key/name */
+  const std::string&
+  getName() const { return myName; }
+
+  /** Get the display unit of this colormap, if specified */
+  const std::string&
+  getUnit() const { return myUnit; }
+
+  /** Set the display unit of this colormap */
+  void
+  setUnit(std::string_view u){ myUnit = u; }
+
+  /** Whether continuous interpolation between values is appropriate for this colormap */
+  bool
+  canInterpolateBetweenValues() const { return myCanInterpolate; }
+
+  /** Set whether continuous interpolation between values is allowed */
+  void
+  setCanInterpolateBetweenValues(bool v){ myCanInterpolate = v; }
+
+  /** Get ordered color bins for legend/key rendering */
+  virtual const std::vector<ColorBin>&
+  getBins() const;
+
   /** For the GUI experiment a JSON streamed color map format we can apply
    * client size using javascript. */
   virtual void toJSON(std::ostream&, std::string_view /*units*/ = ""){ }
@@ -102,6 +126,12 @@ protected:
 
   /** Key that was used to get this color map */
   std::string myName;
+
+  /** Display units associated with this color map */
+  std::string myUnit;
+
+  /** Whether value interpolation is allowed (true by default, false for discrete maps like HCA) */
+  bool myCanInterpolate = true;
 
   /** The missing value of colormap */
   Color myMissingColor;
@@ -142,6 +172,10 @@ public:
   /** Given a value, return colors for it */
   virtual void
   getColor(double v, unsigned char& r, unsigned char& g, unsigned char& b, unsigned char& a) const override;
+
+  /** Get ordered color bins for legend/key rendering */
+  virtual const std::vector<ColorBin>&
+  getBins() const override { return myColorInfo; }
 
 protected:
 

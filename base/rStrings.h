@@ -121,10 +121,9 @@ public:
     std::string_view from,
     std::string_view to);
 
-  /**  *bl?h.* matches Goopblah.jpg for example... */
-  // static bool
-  // matches(const std::string& pattern,
-  //  const std::string      & test);
+  /** Wildcard pattern match supporting '*' and '?' (case-insensitive). */
+  static bool
+  matches(std::string_view pattern, std::string_view test);
 
   /** Remove ANSII formatting from a string */
   static std::string

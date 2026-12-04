@@ -1,6 +1,7 @@
 #include "rIndexType.h"
 
 #include "rRecord.h"
+#include "rRecordQueue.h"
 
 using namespace rapio;
 
@@ -14,8 +15,18 @@ IndexType::~IndexType()
 
 IndexType::IndexType(
   const TimeDuration & cutoffInterval)
-  : myAgeOffInterval(cutoffInterval), myIndexLabel()
+  : myAgeOffInterval(cutoffInterval), myIndexLabel(0)
 { }
+
+void
+IndexType::emitRecord(Record& rec)
+{
+  if (myRecordCallback) {
+    myRecordCallback(rec);
+  } else if (Record::theRecordQueue) {
+    Record::theRecordQueue->addRecord(rec);
+  }
+}
 
 std::string
 IndexType::formKey(const std::vector<std::string>& sel,

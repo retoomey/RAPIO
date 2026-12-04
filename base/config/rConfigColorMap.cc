@@ -12,6 +12,12 @@ using namespace rapio;
 
 std::map<std::string, std::shared_ptr<ColorMap>, std::less<> > ConfigColorMap::myColorMaps;
 
+void
+ConfigColorMap::clearCache()
+{
+  myColorMaps.clear();
+}
+
 bool
 ConfigColorMap::read1ColorConfig(std::string_view key,
   std::map<std::string, std::string>              & attributes)
@@ -72,14 +78,20 @@ ConfigColorMap::readW2ColorMap(std::string_view key,
   // Now try to read it
   URL find = Config::getConfigFile(filename);
 
-  if (!find.empty()) {
-    std::cout << "readW2ColorMap has been called" << "\n";
-    colormap = readW2ColorMap(find.toString());
+  if (find.empty() && attributes["filename"].empty()) {
+    // Legacy w2config/colormaps files often omit .xml (e.g. colormaps/Reflectivity, colormaps/Velocity)
+    find = Config::getConfigFile(rootpath + std::string(key));
+  }
 
-    colormap->setSpecialColorStrings(attributes["missing"], attributes["unavailable"]);
+  if (!find.empty()) {
+    fLogDebug("readW2ColorMap: {}", find.toString());
+    colormap = readW2ColorMap(find.toString());
+    if (colormap) {
+      colormap->setSpecialColorStrings(attributes["missing"], attributes["unavailable"]);
+    }
   }
   return colormap;
-}
+} // ConfigColorMap::readW2ColorMap
 
 std::shared_ptr<ColorMap>
 ConfigColorMap::readParaColorMap(std::string_view /*key*/,
@@ -330,6 +342,17 @@ ConfigColorMap::readW2ColorMap(const URL& url)
     colormap = std::make_shared<DefaultColorMap>();
     auto map = xml->getTree()->getChild("colorMap");
 
+    const auto interpStr = map.getAttr("canInterpolateBetweenValues", std::string("true"));
+    colormap->setCanInterpolateBetweenValues(
+      (interpStr != "false") && (interpStr != "0") && (interpStr != "FALSE"));
+
+    if (auto unitNode = map.getChildOptional("unit")) {
+      const auto uName = unitNode->getAttr("name", std::string(""));
+      if (!uName.empty()) {
+        colormap->setUnit(uName);
+      }
+    }
+
     // This is old read generic ability, which is a ton of color maps
     // but not all.
     auto bins    = map.getChildren("colorBin");
@@ -413,7 +436,7 @@ ConfigColorMap::readW2ColorMap(const URL& url)
       }
 
       const bool single = (( c1 == c2) || ( finite(upper) == 0) || ( finite(lower) == 0) );
-      colormap->addBin(!single, label, upper, lower, c1.r, c1.g, c1.b, c1.a, c2.r, c2.g, c2.b, c2.a);
+      colormap->addBin(!single, name, upper, lower, c1.r, c1.g, c1.b, c1.a, c2.r, c2.g, c2.b, c2.a);
 
       lower = upper;
 
@@ -446,7 +469,6 @@ ConfigColorMap::getColorMap(std::string_view key)
     if (foundConfig) {
       // Read the type of color map and check we can handle it
       std::string type = attributes["type"];
-      std::cout << "type = " << type << "\n";
       if (type.empty()) { type = "w2"; }
       // FIXME: lowercase force?
       if (!((type == "w2") || (type == "para") || (type == "pal"))) {

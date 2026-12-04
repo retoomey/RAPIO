@@ -248,6 +248,10 @@ public:
   virtual std::shared_ptr<ColorMap>
   getColorMap();
 
+  /** Get the expiry interval for this DataType (defaults to 15 minutes). */
+  virtual TimeDuration
+  getExpiryInterval() const;
+
 protected:
 
   /** Deep copy our fields to a new subclass */

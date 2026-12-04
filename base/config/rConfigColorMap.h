@@ -16,6 +16,10 @@ public:
   static std::shared_ptr<ColorMap>
   getColorMap(std::string_view key);
 
+  /** Clear cached color maps so config edits take effect on next lookup */
+  static void
+  clearCache();
+
   /** Read color config for a single colormap record
    * We could fully cache the colormap configuration stuff, but this is
    * wasteful since most algorithms may never request a colormap or will request limited

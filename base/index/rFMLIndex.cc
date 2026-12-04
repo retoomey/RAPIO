@@ -122,7 +122,7 @@ FMLIndex::handleFile(const std::string& filename)
     if (fileToRecord(filename, rec)) {
       // Add to the record queue.  Never process here directly.  The queue
       // will call our addRecord when it's time to do the work
-      Record::theRecordQueue->addRecord(rec);
+      emitRecord(rec);
     }
   }
 }

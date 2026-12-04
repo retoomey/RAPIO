@@ -47,6 +47,10 @@ public:
   virtual bool
   initialRead(bool realtime, bool archive) override;
 
+  /** Detach any active stream watcher */
+  virtual void
+  disconnect() override;
+
   /** Handle a new event from a watcher.  We're allowed to do work here. */
   virtual void
   handleNewEvent(WatchEvent * event) override;
@@ -70,6 +74,9 @@ protected:
 
   /** My end tag */
   DFAWord myItemEnd;
+
+  /** Active stream watcher, if attached */
+  std::weak_ptr<WatcherType> myWatcher;
 
 private:
 }

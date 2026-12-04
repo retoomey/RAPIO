@@ -53,6 +53,10 @@ public:
   virtual bool
   initialRead(bool readtime, bool archive) override;
 
+  /** Detach any active directory/FAM watcher */
+  virtual void
+  disconnect() override;
+
   /** Do we want to process this file? */
   virtual bool
   wantFile(const std::string& path);
@@ -87,6 +91,9 @@ protected:
 
   /** Resolved index path to the polled location */
   std::string myIndexPath;
+
+  /** Active watcher, if attached */
+  std::weak_ptr<WatcherType> myWatcher;
 }
 ;
 }

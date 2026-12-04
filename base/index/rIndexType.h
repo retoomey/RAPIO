@@ -1,9 +1,11 @@
 #pragma once
-#pragma once
 
-#include <rIndexType.h>
 #include <rFAMWatcher.h>
 #include <rRecord.h>
+
+#include <functional>
+#include <string>
+#include <string_view>
 
 namespace rapio {
 /**
@@ -17,6 +19,7 @@ class IndexType : public IOListener {
 public:
 
   typedef std::vector<std::string> selections_t;
+  using RecordCallback = std::function<void (const Record&)>;
 
   /** Construct an index */
   IndexType();
@@ -40,6 +43,31 @@ public:
   /** Handle initial read of data and posting ofrecords. */
   virtual bool
   initialRead(bool realtime, bool archive) = 0;
+
+  /** Disconnect any active watchers before destruction or reconnect. */
+  virtual void
+  disconnect(){ }
+
+  /** Set optional callback to receive emitted records instead of global RecordQueue. */
+  void
+  setRecordCallback(RecordCallback cb)
+  {
+    myRecordCallback = std::move(cb);
+  }
+
+  /** Set logical source name for this index. */
+  void
+  setName(std::string_view name)
+  {
+    myName = name;
+  }
+
+  /** Get logical source name for this index. */
+  const std::string&
+  getName() const
+  {
+    return myName;
+  }
 
   /** Get the index label used to mark new records */
   size_t
@@ -86,10 +114,20 @@ public:
 
 protected:
 
+  /** Emit a discovered record either to the registered callback or Record::theRecordQueue. */
+  void
+  emitRecord(Record& rec);
+
   /** How long to keep back history, if any */
   TimeDuration myAgeOffInterval;
 
   /** Our index label used to mark records */
-  size_t myIndexLabel;
+  size_t myIndexLabel = 0;
+
+  /** Logical name of this index/source */
+  std::string myName;
+
+  /** Optional direct record callback */
+  RecordCallback myRecordCallback;
 };
 }

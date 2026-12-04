@@ -65,6 +65,10 @@ public:
   virtual bool
   initialRead(bool realtime, bool archive) override;
 
+  /** Detach any active Redis watcher */
+  virtual void
+  disconnect() override;
+
   /** Handle a new message from a watcher.  We're allowed to do work here. */
   virtual void
   handleNewEvent(WatchEvent * w) override;
@@ -73,5 +77,8 @@ private:
 
   /** The params passed to us for sending to builder */
   std::string myParams;
+
+  /** Active Redis watcher, if attached */
+  std::weak_ptr<WatcherType> myWatcher;
 };
 }

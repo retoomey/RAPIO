@@ -20,6 +20,7 @@ set(RAPIO_TESTS
   rTestFactory
   rTestGrid
   rTestHeartbeat
+  rTestIndexHistory
   rTestIODataType
   rTestIOPostProcessor
   rTestPipeline

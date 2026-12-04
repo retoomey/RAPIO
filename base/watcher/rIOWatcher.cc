@@ -122,6 +122,19 @@ WatcherType::detach(IOListener * l)
     return (w->myListener == nullptr);
   }),
     myWatches.end());
+
+  // Purge any queued events belonging to the detached listener
+  if (!myEvents.empty()) {
+    std::queue<WatchEvent> remaining;
+    while (!myEvents.empty()) {
+      auto e = std::move(myEvents.front());
+      myEvents.pop();
+      if (e.myListener != l) {
+        remaining.push(std::move(e));
+      }
+    }
+    myEvents = std::move(remaining);
+  }
 }
 
 void

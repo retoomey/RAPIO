@@ -32,6 +32,14 @@ public:
   RGBStringToColor(std::string_view s,
     unsigned char& r, unsigned char& g, unsigned char& b, unsigned char& a);
 
+  /** Parse a color from hex (#RRGGBB, #RRGGBBAA, 0xRRGGBB) or standard X11/CSS color name. */
+  static bool
+  fromString(std::string_view s, Color& out);
+
+  /** Parse a color string, returning fallback if parsing fails. */
+  static Color
+  fromString(std::string_view s, const Color& fallback);
+
   /** Get color into values */
   inline void
   get(unsigned char& red, unsigned char& green, unsigned char& blue, unsigned char& alpha) const

@@ -53,7 +53,18 @@ WebIndex::WebIndex(const URL & aURL,
 }
 
 WebIndex::~WebIndex()
-{ }
+{
+  disconnect();
+}
+
+void
+WebIndex::disconnect()
+{
+  if (auto w = myWatcher.lock()) {
+    w->detach(this);
+  }
+  myWatcher.reset();
+}
 
 std::string
 WebIndex::getHelpString(const std::string& /*fkey*/)
@@ -120,6 +131,7 @@ WebIndex::initialRead(bool realtime, bool archive)
 
     bool ok = watcher->attach(myURL.getPath(), realtime, archive, this);
     if (!ok) { return false; }
+    myWatcher = watcher;
   }
 
   // This will read the full archive or just the latest record depending
@@ -203,7 +215,7 @@ WebIndex::readRemoteRecords()
           // Note priority queue time sorts all initial indexes
           Record rec;
           if (ConfigRecord::readXML(rec, r, indexPath, getIndexLabel())) {
-            Record::theRecordQueue->addRecord(rec);
+            emitRecord(rec);
           }
           count++;
         }

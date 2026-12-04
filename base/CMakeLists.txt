@@ -50,6 +50,7 @@ rDataArray.cc
 rDataFilter.cc
 rDataProjection.cc
 history/rDataTypeHistory.cc
+history/rIndexHistory.cc
 rDimensionMapper.cc
 rDirWalker.cc
 watcher/rDirWatcher.cc

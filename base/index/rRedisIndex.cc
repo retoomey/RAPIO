@@ -24,7 +24,18 @@ RedisIndex::RedisIndex(const std::string & params,
 { }
 
 RedisIndex::~RedisIndex()
-{ }
+{
+  disconnect();
+}
+
+void
+RedisIndex::disconnect()
+{
+  if (auto w = myWatcher.lock()) {
+    w->detach(this);
+  }
+  myWatcher.reset();
+}
 
 std::string
 RedisIndex::getHelpString(const std::string& /*fkey*/)
@@ -53,6 +64,7 @@ RedisIndex::initialRead(bool realtime, bool archive)
 
     bool ok = watcher->attach(myParams, realtime, archive, this);
     if (!ok) { return false; }
+    myWatcher = watcher;
   } else {
     fLogSevere("Redis index is realtime only.  Use -r if you want to use it.");
   }
@@ -85,7 +97,7 @@ RedisIndex::handleNewEvent(WatchEvent * event)
       // We pass "" as indexPath because Redis records likely won't rely on
       // relative file paths from the index location.
       if (ConfigRecord::readXML(rec, item, "", getIndexLabel())) {
-        Record::theRecordQueue->addRecord(rec);
+        emitRecord(rec);
         //   fLogInfo("Redis FML Record Queued: {}", rec.getIDString());
         isFML = true;
       }

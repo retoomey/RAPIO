@@ -320,6 +320,8 @@ RadialSet::initFromGlobalAttributes()
     fLogSevere("Missing Elevation in degrees attribute");
     success = false;
   }
+  myElevCos = std::cos(myElevAngleDegs * DEG_TO_RAD);
+  myElevTan = std::tan(myElevAngleDegs * DEG_TO_RAD);
 
   // -------------------------------------------------------
   // Range to first gate
@@ -495,6 +497,36 @@ bool
 RadialSet::haveRadialTimeArray()
 {
   return haveArrayName(RadialTime);
+}
+
+void
+RadialSet::stormMotionAdjust(float speedMs, float directionDeg)
+{
+  auto * grid  = getFloat2DPtr();
+  auto * azPtr = getFloat1DPtr(Azimuth);
+
+  if (!grid || !azPtr) {
+    return;
+  }
+  auto spVec   = getAzimuthSpacingVector();
+  auto * spPtr = spVec ? spVec->ptr() : nullptr;
+
+  const size_t nRad  = getNumRadials();
+  const size_t nGate = getNumGates();
+
+  for (size_t i = 0; i < nRad; ++i) {
+    const float spacing = (spPtr && (i < spPtr->size())) ? (*spPtr)[i] : 1.0f;
+    const float agl     = (*azPtr)[i] + 0.5f * spacing;
+    const float adjRad  = (agl - directionDeg) * static_cast<float>(DEG_TO_RAD);
+    float vr = std::cos(adjRad) * speedMs;
+    vr = std::round(vr * 2.0f) * 0.5f;
+    for (size_t g = 0; g < nGate; ++g) {
+      float& val = (*grid)[i][g];
+      if (Constants::isGood(val)) {
+        val += vr;
+      }
+    }
+  }
 }
 
 void

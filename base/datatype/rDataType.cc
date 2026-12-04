@@ -272,6 +272,28 @@ DataType::getColorMap()
   return ColorMap::getColorMap(getColorMapName());
 }
 
+TimeDuration
+DataType::getExpiryInterval() const
+{
+  double val = 0.0;
+
+  if (getDouble(Constants::ExpiryInterval, val) && (val > 0.0)) {
+    std::string unitStr;
+    if (myAttributes) {
+      myAttributes->getString(std::string(Constants::ExpiryInterval) + "-unit", unitStr);
+    }
+    const std::string lower = Strings::makeLower(unitStr);
+    if ((lower.find("hour") != std::string::npos) || (lower == "h") || (lower == "hr")) {
+      return TimeDuration::Hours(val);
+    }
+    if ((lower.find("min") != std::string::npos) || (lower == "m")) {
+      return TimeDuration::Minutes(val);
+    }
+    return TimeDuration::Seconds(val);
+  }
+  return TimeDuration::Minutes(15);
+}
+
 void
 DataType::setColorMapName(std::string_view name)
 {

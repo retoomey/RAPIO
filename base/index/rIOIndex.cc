@@ -72,6 +72,36 @@ IOIndex::createIndex(
   std::string protocol    = protocolin;
   std::string indexparams = indexparamsin;
 
+  // Handle legacy WDSS-II index prefixes (xmllb:, fam:) if passed without explicit protocol
+  if (protocol.empty()) {
+    if (Strings::beginsWith(indexparams, "xmllb:")) {
+      std::string rest = indexparams.substr(6);
+      // Support xmllb:host:/path or xmllb:/path or xmllb:host://path
+      const auto colonPos = rest.find(':');
+      const auto slashPos = rest.find('/');
+      if ((colonPos != std::string::npos) &&
+        ((slashPos == std::string::npos) || (colonPos < slashPos)))
+      {
+        const std::string host = rest.substr(0, colonPos);
+        rest = rest.substr(colonPos + 1);
+        if (!host.empty() && (host != "localhost") && (host != "127.0.0.1")) {
+          fLogSevere("WARNING: xmllb: remote host '{}' is not supported by RAPIO; treating '{}' as local path",
+            host, rest);
+        }
+      }
+      indexparams = rest;
+      const std::string ext = OS::getRootFileExtension(indexparams);
+      if (ext == "fam") {
+        protocol = FMLIndex::FMLINDEX_FAM;
+      } else {
+        protocol = XMLIndex::XMLINDEX;
+      }
+    } else if (Strings::beginsWith(indexparams, "fam:")) {
+      indexparams = indexparams.substr(4);
+      protocol    = FMLIndex::FMLINDEX_FAM;
+    }
+  }
+
   // ---------------------------------------------------------
   // Let the indexes check in order for missing protocol support
   URL url(indexparams);

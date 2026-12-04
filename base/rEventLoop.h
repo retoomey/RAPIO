@@ -41,6 +41,11 @@ public:
   static void
   doEventLoop();
 
+  /** Non-blocking poll for GUI / external event loops.
+   * Ensures any newly added handlers are started and dispatches ready work. */
+  static void
+  poll();
+
   /** Exit/shutdown with a exit code
    * Stores the code and stops the ASIO loop, causing doEventLoop to return.
    */

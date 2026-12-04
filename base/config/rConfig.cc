@@ -85,7 +85,10 @@ Config::addSearchPath(const URL& absolutePath)
     std::string canon = OS::canonical(absolutePath.toString());
     // Make sure there's a '/' on the end of every URL, for when we add relatives.
     if (!Strings::endsWith(canon, "/")) { canon += "/"; }
-    mySearchPaths.push_back(canon);
+    const URL canonUrl(canon);
+    if (std::find(mySearchPaths.begin(), mySearchPaths.end(), canonUrl) == mySearchPaths.end()) {
+      mySearchPaths.push_back(canonUrl);
+    }
     // We print them all out later anyway
     // fLogInfo("Adding search path \"{}\"", canon);
   }
@@ -98,15 +101,24 @@ Config::addSearchFromString(std::string_view pathgroup)
   std::vector<std::string> paths;
 
   Strings::splitWithoutEnds(pathgroup, ':', &paths);
-  for (auto& it:paths) {
+  for (auto& it : paths) {
+    while ((it.size() > 1) && (it.back() == '/')) {
+      it.pop_back();
+    }
+    if (it.empty()) {
+      continue;
+    }
     if (Strings::endsWith(it, "RAPIOConfig") ||
       Strings::endsWith(it, "w2config"))
     {
       addSearchPath(URL(it)); // Direct path given
     } else {
-      if (!it.empty()) {
-        addSearchPath(URL(it + "/RAPIOConfig")); // RAPIO folder...
-        addSearchPath(URL(it + "/w2config"));    // W2 folder...
+      const std::string rapioDir = it + "/RAPIOConfig";
+      const std::string w2Dir    = it + "/w2config";
+      addSearchPath(URL(rapioDir)); // RAPIO folder...
+      addSearchPath(URL(w2Dir));    // W2 folder...
+      if (!OS::isDirectory(rapioDir) && !OS::isDirectory(w2Dir) && OS::isDirectory(it)) {
+        addSearchPath(URL(it)); // Fallback direct config directory
       }
     }
   }

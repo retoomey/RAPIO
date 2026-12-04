@@ -68,7 +68,8 @@ XMLIndex::createIndexType(
 bool
 XMLIndex::initialRead(bool /*realtime*/, bool /*archive*/)
 {
-  auto doc2 = IODataType::read<PTreeData>(myURL.toString());
+  const std::string target = myURL.isLocal() ? myURL.getPath() : myURL.toString();
+  auto doc2 = IODataType::read<PTreeData>(target);
 
   if (doc2 != nullptr) {
     const auto indexPath  = IOIndex::getIndexPath(myURL);
@@ -89,7 +90,7 @@ XMLIndex::initialRead(bool /*realtime*/, bool /*archive*/)
         // Note priority queue time sorts all initial indexes
         Record rec;
         if (ConfigRecord::readXML(rec, r, indexPath, indexLabel)) {
-          Record::theRecordQueue->addRecord(rec);
+          emitRecord(rec);
         }
       }
     }catch (const std::exception& e) {

@@ -37,6 +37,14 @@ ColorMap::getColorMap(std::string_view key)
   return ConfigColorMap::getColorMap(key);
 } // ColorMap::getColorMap
 
+const std::vector<ColorBin>&
+ColorMap::getBins() const
+{
+  static const std::vector<ColorBin> kEmpty;
+
+  return kEmpty;
+}
+
 void
 NullColorMap::getDataColor(double v, unsigned char& r, unsigned char& g, unsigned char& b, unsigned char& a) const
 {
@@ -366,11 +374,13 @@ DefaultColorMap::addBin(bool linear, std::string_view label, double u, double l,
 void
 DefaultColorMap::getDataColor(double v, unsigned char& r, unsigned char& g, unsigned char& b, unsigned char& a) const
 {
-  // FIXME:
-  // On creation:
-  // 1. Make sure myUpperBounds sorted.
-  // 2. Make sure infinity is the last bin so value always falls into a bin, right?
-  //     This will make wt always < 1.0?
+  if (myColorInfo.empty()) {
+    r = 0;
+    g = 0;
+    b = 0;
+    a = 0;
+    return;
+  }
 
   // This assumes sorted
   auto i = std::upper_bound(myUpperBounds.begin(), myUpperBounds.end(), v);

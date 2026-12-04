@@ -169,45 +169,41 @@ Strings::trim(std::string& s)
   boost::algorithm::trim(s);
 }
 
-/*
- * bool
- * Strings::matches(const std::string& pattern, const std::string& tocheck)
- * {
- * // FIXME: We can just use boost.regex here probably...
- *
- * // *bl?h.* matches Goopblah.jpg for example...
- * const char * wild = pattern.c_str();
- * const char * s    = tocheck.c_str();
- *
- * while ((*s) && (*wild != '*')) {
- *  if ((tolower(*wild) != tolower(*s)) && (*wild != '?')) {
- *    return (false);
- *  }
- *  wild++;
- *  s++;
- * }
- *
- * const char * cp = 0, * mp = 0;
- *
- * while (*s) {
- *  if (*wild == '*') {
- *    if (!*++wild) { return (true); } mp = wild;
- *    cp = s + 1;
- *  } else if ((tolower(*wild) == tolower(*s)) || (*wild == '?')) {
- *    wild++;
- *    s++;
- *  } else {
- *    wild = mp;
- *    s    = cp++;
- *  }
- * }
- *
- * while (*wild == '*') {
- *  wild++;
- * }
- * return (!*wild != 0);
- * } // Strings::matches
- */
+bool
+Strings::matches(std::string_view pattern, std::string_view test)
+{
+  size_t pi       = 0;
+  size_t ti       = 0;
+  size_t starIdx  = std::string_view::npos;
+  size_t matchIdx = 0;
+
+  auto eqChar = [](char a, char b) {
+      return std::tolower(static_cast<unsigned char>(a)) ==
+             std::tolower(static_cast<unsigned char>(b));
+    };
+
+  while (ti < test.size()) {
+    if ((pi < pattern.size()) && ((pattern[pi] == '?') || eqChar(pattern[pi], test[ti]))) {
+      ++pi;
+      ++ti;
+    } else if ((pi < pattern.size()) && (pattern[pi] == '*')) {
+      starIdx  = pi;
+      matchIdx = ti;
+      ++pi;
+    } else if (starIdx != std::string_view::npos) {
+      pi = starIdx + 1;
+      ++matchIdx;
+      ti = matchIdx;
+    } else {
+      return false;
+    }
+  }
+
+  while ((pi < pattern.size()) && (pattern[pi] == '*')) {
+    ++pi;
+  }
+  return pi == pattern.size();
+} // Strings::matches
 
 std::string
 Strings::removeANSII(std::string_view input)

@@ -18,7 +18,18 @@ using namespace rapio;
 const std::string StreamIndex::STREAMINDEX = "iexe";
 
 StreamIndex::~StreamIndex()
-{ }
+{
+  disconnect();
+}
+
+void
+StreamIndex::disconnect()
+{
+  if (auto w = myWatcher.lock()) {
+    w->detach(this);
+  }
+  myWatcher.reset();
+}
 
 StreamIndex::StreamIndex(
   const std::string  & /*protocol*/,
@@ -58,6 +69,7 @@ StreamIndex::initialRead(bool realtime, bool archive)
     std::shared_ptr<WatcherType> watcher = IOWatcher::getIOWatcher(EXEWatcher::EXE_WATCH);
     bool ok = watcher->attach(myParams, realtime, archive, this);
     if (!ok) { return false; }
+    myWatcher = watcher;
   }
 
   return true;
@@ -131,7 +143,7 @@ StreamIndex::handleNewEvent(WatchEvent * w)
                   auto tree = xml->getTree();
                   auto item = tree->getChild("item");
                   if (ConfigRecord::readXML(rec, item, "", getIndexLabel())) {
-                    Record::theRecordQueue->addRecord(rec);
+                    emitRecord(rec);
                   }
                 } else {
                   fLogSevere("Failed record XML from stream, can't parse.");

@@ -317,6 +317,7 @@ endif()
 #
 append_RAPIO_HEADERS_GLOB_H("base/")
 append_RAPIO_HEADERS_GLOB_H("base/config/")
+append_RAPIO_HEADERS_GLOB_H("base/history/")
 append_RAPIO_HEADERS_GLOB_H("base/watcher/")
 append_RAPIO_HEADERS_GLOB_H("base/index/")
 append_RAPIO_HEADERS_GLOB_H("base/notifier/")

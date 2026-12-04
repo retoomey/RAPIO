@@ -79,6 +79,12 @@ public:
   static std::shared_ptr<RadialSet>
   Normalize(std::shared_ptr<RadialSet> rsIn);
 
+  /** Adjust radial velocity gate values (assumed to be in m/s) in-place for storm motion (SRM).
+   * @param speedMs Storm motion speed in m/s
+   * @param directionDeg Storm motion direction in degrees */
+  void
+  stormMotionAdjust(float speedMs, float directionDeg);
+
   /** Get a pointer cache to critical things.  Note, changing the RadialSet
    * massively might invalidate these pointers.  They can also go out of scope.
    */

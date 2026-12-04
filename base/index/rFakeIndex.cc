@@ -85,7 +85,7 @@ FakeIndex::generateRecord(const Time& time)
   Record rec = IOFakeDataType::generateRecord(myParams, time);
 
   if (rec.isData()) {
-    Record::theRecordQueue->addRecord(rec);
+    emitRecord(rec);
   }
 
   return true;

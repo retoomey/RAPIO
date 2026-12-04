@@ -51,6 +51,10 @@ public:
   virtual bool
   initialRead(bool realtime, bool archive) override;
 
+  /** Detach any active web watcher */
+  virtual void
+  disconnect() override;
+
   // IOListener methods ---------------------------------------
   virtual bool
   handlePoll() override;
@@ -72,5 +76,8 @@ private:
 
   /** The URL for pulling web records */
   URL indexDataPath;
+
+  /** Active web watcher, if attached */
+  std::weak_ptr<WatcherType> myWatcher;
 };
 }

@@ -26,7 +26,18 @@ const std::string FileIndex::FileINDEX_POLL = "poll";
 const std::string FileIndex::FileINDEX_ONE = "file";
 
 FileIndex::~FileIndex()
-{ }
+{
+  disconnect();
+}
+
+void
+FileIndex::disconnect()
+{
+  if (auto w = myWatcher.lock()) {
+    w->detach(this);
+  }
+  myWatcher.reset();
+}
 
 FileIndex::FileIndex(
   const std::string  & protocol,
@@ -85,6 +96,7 @@ FileIndex::initialRead(bool realtime, bool archive)
   // watcher->attach("/home/dyolf/FAM2/", this);
   // watcher->attach("/home/dyolf/FAM3/", this);
   if (!ok) { return false; }
+  myWatcher = watcher;
 
   return true;
 } // FileIndex::initialRead
@@ -139,7 +151,7 @@ FileIndex::handleFile(const std::string& filename)
 
     // Add record for the file
     Record rec(params, aBuilder, time, "default", "file");
-    Record::theRecordQueue->addRecord(rec);
+    emitRecord(rec);
   }
 } // FileIndex::handleFile
 
