@@ -1,4 +1,4 @@
-name: macOS Build Check
+name: macOS Interactive Build
 
 on:
   push:
@@ -15,9 +15,12 @@ jobs:
           brew install cmake ninja boost xz snappy
 
       - name: Configure & Build (Core)
+        id: build_step
+        continue-on-error: true
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
             -DRAPIO_BUILD_MRMS=OFF \
             -DRAPIO_BUILD_NETCDF_MODULE=OFF \
             -DRAPIO_BUILD_GDAL_MODULE=OFF \
@@ -26,3 +29,11 @@ jobs:
             -DRAPIO_BUILD_IMAGE_MODULE=OFF \
             -DRAPIO_BUILD_OPENCV=OFF
           cmake --build build -j 3
+
+      - name: Open upterm SSH Session
+        if: ${{ always() }}
+        uses: owenthereal/action-upterm@v2
+        with:
+          limit-access-to-actor: true
+          full-access: true
+        timeout-minutes: 30

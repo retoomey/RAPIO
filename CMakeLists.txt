@@ -8,6 +8,10 @@ project (RAPIO
     LANGUAGES CXX C
     VERSION 1.0)
 
+if(CMAKE_VERSION VERSION_GREATER_EQUAL "3.5")
+  set(CMAKE_POLICY_VERSION_MINIMUM 3.5 CACHE STRING "" FORCE)
+endif()
+
 # Load central dependency versions, git tags, etc.
 include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/dependencies.cmake)
 
