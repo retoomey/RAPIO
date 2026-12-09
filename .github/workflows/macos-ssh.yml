@@ -1,0 +1,43 @@
+name: macOS Interactive Build
+
+on:
+  workflow_dispatch:
+    inputs:
+      open_ssh:
+        description: 'Open interactive SSH session into Mac VM'
+        required: false
+        default: true
+        type: boolean
+
+jobs:
+  macos-debug:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Core Dependencies via Homebrew
+        run: |
+          brew install cmake ninja boost xz snappy
+
+      - name: Attempt Initial CMake & Build
+        id: build_step
+        continue-on-error: true
+        run: |
+          cmake -B build -G Ninja \
+            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+            -DRAPIO_BUILD_MRMS=OFF \
+            -DRAPIO_BUILD_NETCDF_MODULE=OFF \
+            -DRAPIO_BUILD_GDAL_MODULE=OFF \
+            -DRAPIO_BUILD_GRIB2_MODULE=OFF \
+            -DRAPIO_BUILD_HDF5_MODULE=OFF \
+            -DRAPIO_BUILD_IMAGE_MODULE=OFF \
+            -DRAPIO_BUILD_OPENCV=OFF
+          cmake --build build -j 3
+
+      - name: Open SSH Session (Locked to Your GitHub SSH Key)
+        if: ${{ inputs.open_ssh }}
+        uses: mxschmitt/action-tmate@v3
+        with:
+          limit-access-to-actor: true
+          detached: true
+        timeout-minutes: 45
