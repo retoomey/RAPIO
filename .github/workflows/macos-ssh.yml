@@ -1,18 +1,11 @@
-name: macOS Interactive Build
+name: macOS Build Check
 
 on:
   push:
     branches: [ macos-port ]
-  workflow_dispatch:
-    inputs:
-      open_ssh:
-        description: 'Open interactive SSH session into Mac VM'
-        required: false
-        default: true
-        type: boolean
 
 jobs:
-  macos-debug:
+  macos-build:
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
@@ -21,9 +14,7 @@ jobs:
         run: |
           brew install cmake ninja boost xz snappy
 
-      - name: Attempt Initial CMake & Build
-        id: build_step
-        continue-on-error: true
+      - name: Configure & Build (Core)
         run: |
           cmake -B build -G Ninja \
             -DCMAKE_BUILD_TYPE=RelWithDebInfo \
@@ -35,11 +26,3 @@ jobs:
             -DRAPIO_BUILD_IMAGE_MODULE=OFF \
             -DRAPIO_BUILD_OPENCV=OFF
           cmake --build build -j 3
-
-      - name: Open SSH Session (Locked to Your GitHub SSH Key)
-        if: ${{ always() }}
-        uses: mxschmitt/action-tmate@v3
-        with:
-          limit-access-to-actor: true
-          detached: true
-        timeout-minutes: 45
