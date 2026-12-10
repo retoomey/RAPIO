@@ -54,7 +54,7 @@ In static mode, complete `.ar2v` archive files are loaded from disk or memory bu
 
 ### 2. Streaming I/O
 In streaming mode, data is ingested incrementally without requiring the entire volume to be resident on disk or in memory:
-- **Directory Listener (`-i`)**: Polls an incoming LDM spool directory for files matching an optional prefix (`-p`), processes only the latest file on initial startup (unless `-a` is passed), and optionally deletes processed files (`-K`).
+- **Directory Listener (`-i`)**: Polls an incoming LDM spool directory for files matching an optional substring pattern (`-p`), processes only the latest file on initial startup (unless `-a` is passed), and optionally deletes processed files (`-K`).
 - **Piped Stream (`-P`)**: Reads raw LDM chunks or unframed BZIP2 streams directly from `stdin` (such as an LDM `PIPE` action in `pqact.conf`).
 - **Immediate Sweep Delivery**: As soon as a radial with `radial_status == 2` (end of elevation), `radial_status == 4` (end of volume), or an elevation cut transition is encountered, the completed sweep is written to NetCDF, `.fml` notification records are dispatched, and sweep memory is freed.
 
@@ -120,7 +120,7 @@ rTDWRStream -i /data/ldm/raw/TOKC -o /data/mrms/netcdf/TOKC -s TOKC -N 1.0 -K
 | `-s <radar>` | `-s` | `-s` | Radar site identifier (e.g., `KTLX`, `KATX`, `TOKC`). |
 | `-i <dir>` | `-i` | `-i` | Input LDM directory to monitor. |
 | `-o <dirs>` | `-o` | `-o` | Output NetCDF directory (or space-separated pair `"dir1 dir2"`: 1st compressed, 2nd uncompressed). |
-| `-p <prefix>` | `-p` | `-p` | Only process files whose filename begins with `<prefix>`. |
+| `-p <pattern>` | `-p` | `-p` | Only process files whose filename contains `<pattern>` (substring match). |
 | `-K` | `-K` | `-K` | Delete LDM files immediately after processing. |
 | `-a` | `-a` | `-a` | Process all existing LDM files in directory on startup (default skips to latest file). |
 | `-1` | `-1` | `-1` | Run once across current files and exit (archive/batch mode). |
@@ -294,7 +294,7 @@ The consolidated test suite in `rTestNEXRAD.cc` verifies all core operational re
 5. `TEST_NEXRAD_LEGACY_MESSAGE1`: Legacy Message 1 radial decoding and conversion.
 6. `TEST_NEXRAD_METADATA_TABLES`: Deferred `RDAStatusTable` (Msg 2), `MSG3DataTable` (Msg 3), and `HVAzNoiseTable` (`-HVAN`) generation.
 7. `TEST_NEXRAD_ALIGNMENT_AND_NYQUIST`: Azimuthal alignment remapping (`-A`) and mutually exclusive global vs. 1D Nyquist storage.
-8. `TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT`: Directory polling, strict prefix filtering (`-p`), file deletion (`-K`), and `{indexlocation}` `.fml` notification generation.
+8. `TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT`: Directory polling, substring filtering (`-p`), file deletion (`-K`), and `{indexlocation}` `.fml` notification generation.
 
 Run via CTest or directly:
 ```bash

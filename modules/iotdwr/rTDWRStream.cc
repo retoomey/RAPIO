@@ -14,6 +14,8 @@
 #include <rFMLRecordNotifier.h>
 #include <rConfigParamGroup.h>
 #include <rError.h>
+#include <rOS.h>
+#include <rSignals.h>
 #include <csignal>
 #include <iostream>
 #include <atomic>
@@ -72,15 +74,25 @@ main(int argc, char * argv[])
 
   try {
     const bool wantHelp = opt.processArgs(argc, argv);
+    opt.initToSettings();
     if (wantHelp) {
+      opt.addPostLoadedHelp();
       opt.finalizeArgs(wantHelp);
       return 0;
     }
-    opt.finalizeArgs(false);
+    if (!opt.finalizeArgs(false)) {
+      return 1;
+    }
   } catch (const std::exception& e) {
     std::cerr << "Option parsing error: " << e.what() << "\n";
     return 1;
   }
+
+  const std::string verbose = opt.getString("verbose");
+  Log::setSeverityString(verbose);
+  fLogInfo("RAPIO Executing {}...", OS::getProcessName());
+  fLogInfo("Build: ({})", OS::getBuildInfo());
+  Log::printCurrentLogSettings();
 
   TDWRStreamOptions opts;
 
@@ -152,5 +164,7 @@ main(int argc, char * argv[])
     reader.listenDirectory(&g_stopRequested);
   }
 
+  fLogInfo("rTDWRStream finished.");
+  Log::flush();
   return 0;
 } // main

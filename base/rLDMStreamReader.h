@@ -48,7 +48,7 @@ isValidBzip2Header(const char * ptr, size_t avail)
  */
 struct LDMStreamOptions {
   std::string inputDir;               ///< -i: Input LDM directory to monitor
-  std::string pattern;                ///< -p: Filter incoming files by pattern/prefix
+  std::string pattern;                ///< -p: Filter incoming files by pattern/substring
   bool        killFiles      = false; ///< -K: Delete/kill LDM files after processing
   bool        readAll        = false; ///< -a: Process existing files on startup
   bool        onceOnly       = false; ///< -1: Process existing files once and exit (archive mode)

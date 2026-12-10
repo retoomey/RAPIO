@@ -21,6 +21,8 @@
 #include <rConfigParamGroup.h>
 #include <rStrings.h>
 #include <rError.h>
+#include <rOS.h>
+#include <rSignals.h>
 #include <csignal>
 #include <iostream>
 #include <memory>
@@ -103,15 +105,25 @@ main(int argc, char * argv[])
 
   try {
     const bool wantHelp = opt.processArgs(argc, argv);
+    opt.initToSettings();
     if (wantHelp) {
+      opt.addPostLoadedHelp();
       opt.finalizeArgs(wantHelp);
       return 0;
     }
-    opt.finalizeArgs(false);
+    if (!opt.finalizeArgs(false)) {
+      return 1;
+    }
   } catch (const std::exception& e) {
     std::cerr << "Option parsing error: " << e.what() << "\n";
     return 1;
   }
+
+  const std::string verbose = opt.getString("verbose");
+  Log::setSeverityString(verbose);
+  fLogInfo("RAPIO Executing {}...", OS::getProcessName());
+  fLogInfo("Build: ({})", OS::getBuildInfo());
+  Log::printCurrentLogSettings();
 
   std::string radarName = opt.getString("s");
   std::string inputDir  = opt.getString("i");
@@ -355,5 +367,6 @@ main(int argc, char * argv[])
   }
 
   fLogInfo("rL2Stream finished.");
+  Log::flush();
   return 0;
 } // main

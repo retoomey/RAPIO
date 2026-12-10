@@ -486,6 +486,72 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
 
   bool firstScan        = true;
   size_t filesProcessed = 0;
+  std::string activeFile;
+  std::uintmax_t activeOffset = 0;
+
+  auto readAvailableFromActiveFile = [&](bool finalizing) {
+      if (activeFile.empty()) {
+        return;
+      }
+
+      std::error_code ec;
+      const bool exists = fs::exists(activeFile, ec);
+
+      if (!ec && exists) {
+        std::uintmax_t fileSize = fs::file_size(activeFile, ec);
+        if ((activeOffset == 0) || (!ec && (fileSize < activeOffset))) {
+          reset();
+          activeOffset = 0;
+        }
+
+        if (ec || (fileSize > activeOffset)) {
+          std::ifstream in(activeFile, std::ios::binary);
+          if (in.is_open()) {
+            if (activeOffset > 0) {
+              in.seekg(static_cast<std::streamoff>(activeOffset));
+            }
+            if (in.good()) {
+              std::vector<char> buf(65536);
+              while (in.good() && !in.eof()) {
+                in.read(buf.data(), static_cast<std::streamsize>(buf.size()));
+                std::streamsize bytesRead = in.gcount();
+                if (bytesRead > 0) {
+                  pushBytes(buf.data(), static_cast<size_t>(bytesRead));
+                  activeOffset += static_cast<std::uintmax_t>(bytesRead);
+                }
+              }
+            }
+            in.close();
+          } else {
+            fLogSevere("rLDMStreamReader: Failed to open file '{}'", activeFile);
+          }
+        }
+      }
+
+      if (finalizing) {
+        flush();
+        myProcessedFiles.insert(activeFile);
+        filesProcessed++;
+
+        if (myFileCompleteCallback) {
+          myFileCompleteCallback(activeFile);
+        }
+
+        if (myOptions.killFiles) {
+          std::error_code rmEc;
+          fs::remove(activeFile, rmEc);
+          if (rmEc) {
+            fLogInfo("rLDMStreamReader: Could not remove file {}: {}", activeFile, rmEc.message());
+          } else {
+            fLogInfo("rLDMStreamReader: Deleted processed file '{}'", activeFile);
+            myProcessedFiles.erase(activeFile);
+          }
+        }
+
+        activeFile.clear();
+        activeOffset = 0;
+      }
+    };
 
   fLogInfo(
     "rLDMStreamReader: Listening to directory '{}' (pattern: '{}', readAll: {}, onceOnly: {}, kill: {})",
@@ -508,7 +574,7 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
         if (filename.find(".tmp") != std::string::npos) { continue; }
 
         if (!myOptions.pattern.empty()) {
-          if (!rapio::Strings::beginsWith(filename, myOptions.pattern)) {
+          if (filename.find(myOptions.pattern) == std::string::npos) {
             continue;
           }
         }
@@ -541,38 +607,100 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
       firstScan = false;
     }
 
-    for (const auto& filePath : candidateFiles) {
+    if (myOptions.onceOnly) {
+      for (const auto& filePath : candidateFiles) {
+        if (stopRequested && stopRequested->load()) {
+          break;
+        }
+
+        fLogInfo("rLDMStreamReader: Processing file '{}'", filePath);
+
+        std::ifstream in(filePath, std::ios::binary);
+        if (in.is_open()) {
+          reset();
+          readStream(in);
+          in.close();
+
+          myProcessedFiles.insert(filePath);
+          filesProcessed++;
+
+          if (myFileCompleteCallback) {
+            myFileCompleteCallback(filePath);
+          }
+
+          if (myOptions.killFiles) {
+            std::error_code ec;
+            fs::remove(filePath, ec);
+            if (ec) {
+              fLogInfo("rLDMStreamReader: Could not remove file {}: {}", filePath, ec.message());
+            } else {
+              fLogInfo("rLDMStreamReader: Deleted processed file '{}'", filePath);
+              myProcessedFiles.erase(filePath);
+            }
+          }
+        } else {
+          fLogSevere("rLDMStreamReader: Failed to open file '{}'", filePath);
+        }
+      }
+
+      if (myProcessedFiles.size() > 10000) {
+        for (auto it = myProcessedFiles.begin(); it != myProcessedFiles.end();) {
+          std::error_code ec;
+          if (!fs::exists(*it, ec)) {
+            it = myProcessedFiles.erase(it);
+          } else {
+            ++it;
+          }
+        }
+      }
+
+      break;
+    }
+
+    // Real-time mode (onceOnly == false): tail active file across polls until a newer file arrives
+    if (activeFile.empty() && !candidateFiles.empty()) {
+      activeFile   = candidateFiles.front();
+      activeOffset = 0;
+      fLogInfo("rLDMStreamReader: Tailing file '{}'", activeFile);
+    }
+
+    while (!activeFile.empty()) {
       if (stopRequested && stopRequested->load()) {
         break;
       }
 
-      fLogInfo("rLDMStreamReader: Processing file '{}'", filePath);
-
-      std::ifstream in(filePath, std::ios::binary);
-      if (in.is_open()) {
-        reset();
-        readStream(in);
-        in.close();
-
-        myProcessedFiles.insert(filePath);
-        filesProcessed++;
-
-        if (myFileCompleteCallback) {
-          myFileCompleteCallback(filePath);
-        }
-
-        if (myOptions.killFiles) {
-          std::error_code ec;
-          fs::remove(filePath, ec);
-          if (ec) {
-            fLogInfo("rLDMStreamReader: Could not remove file {}: {}", filePath, ec.message());
-          } else {
-            fLogInfo("rLDMStreamReader: Deleted processed file '{}'", filePath);
-            myProcessedFiles.erase(filePath);
+      bool hasNewerFile = (!candidateFiles.empty() && (candidateFiles.back() > activeFile));
+      if (!hasNewerFile && !candidateFiles.empty()) {
+        std::error_code existEc;
+        if (!fs::exists(activeFile, existEc)) {
+          for (const auto& f : candidateFiles) {
+            if ((f != activeFile) && (myProcessedFiles.find(f) == myProcessedFiles.end())) {
+              hasNewerFile = true;
+              break;
+            }
           }
         }
+      }
+
+      if (hasNewerFile) {
+        const std::string finishedFile = activeFile;
+        readAvailableFromActiveFile(true);
+        candidateFiles.erase(
+          std::remove(candidateFiles.begin(), candidateFiles.end(), finishedFile),
+          candidateFiles.end());
+
+        for (const auto& f : candidateFiles) {
+          if (myProcessedFiles.find(f) == myProcessedFiles.end()) {
+            activeFile   = f;
+            activeOffset = 0;
+            fLogInfo("rLDMStreamReader: Tailing file '{}'", activeFile);
+            break;
+          }
+        }
+        continue;
       } else {
-        fLogSevere("rLDMStreamReader: Failed to open file '{}'", filePath);
+        readAvailableFromActiveFile(false);
+        break;
       }
     }
 
@@ -585,10 +713,6 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
           ++it;
         }
       }
-    }
-
-    if (myOptions.onceOnly) {
-      break;
     }
 
     if (stopRequested && stopRequested->load()) {
@@ -605,6 +729,10 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
       std::this_thread::sleep_for(std::chrono::milliseconds(sleepMs));
       remainingMs -= sleepMs;
     }
+  }
+
+  if (!activeFile.empty()) {
+    flush();
   }
 
   return filesProcessed;

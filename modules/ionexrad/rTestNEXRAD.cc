@@ -16,6 +16,9 @@
 #include <vector>
 #include <cstring>
 #include <filesystem>
+#include <thread>
+#include <chrono>
+#include <atomic>
 #include <endian.h>
 
 #ifndef NEXRAD_TEST_FILE
@@ -591,7 +594,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
     ofs.write(ar2vData.data(), ar2vData.size());
   }
   {
-    std::ofstream ofs((tempInDir / "OTHER_KATX_ignore.ar2v").string(), std::ios::binary);
+    std::ofstream ofs((tempInDir / "OTHER_KTLX_ignore.ar2v").string(), std::ios::binary);
     ofs.write(ar2vData.data(), ar2vData.size());
   }
 
@@ -600,7 +603,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
   opts.inputDir  = tempInDir.string();
   opts.outputDir = tempOutDir.string();
   opts.radarName = "KATX";
-  opts.pattern   = "KATX"; // Strict prefix match
+  opts.pattern   = "KATX"; // Substring match
   opts.readAll   = true;
   opts.onceOnly  = true;
   opts.killFiles = true;
@@ -609,7 +612,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
 
   BOOST_CHECK_EQUAL(streamReader.listenDirectory(), 1);
   BOOST_CHECK(!fs::exists(tempInDir / "KATX_match.ar2v"));
-  BOOST_CHECK(fs::exists(tempInDir / "OTHER_KATX_ignore.ar2v"));
+  BOOST_CHECK(fs::exists(tempInDir / "OTHER_KTLX_ignore.ar2v"));
 
   bool foundFML = false;
 
@@ -625,6 +628,85 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
     }
   }
   BOOST_CHECK(foundFML);
+
+  fs::remove_all(tempInDir);
+  fs::remove_all(tempOutDir);
+}
+
+// 9. Real-time growing .ldm file tailing across poll iterations
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_REALTIME_GROWING_FILE_TAILING)
+{
+  namespace fs = std::filesystem;
+  fs::path tempInDir  = fs::temp_directory_path() / "test_nexrad_tail_in";
+  fs::path tempOutDir = fs::temp_directory_path() / "test_nexrad_tail_out";
+
+  fs::remove_all(tempInDir);
+  fs::remove_all(tempOutDir);
+  fs::create_directories(tempInDir);
+  fs::create_directories(tempOutDir);
+
+  std::vector<char> ar2vData = createSyntheticNEXRAD();
+  const size_t half          = ar2vData.size() / 2;
+  const fs::path file1       = tempInDir / "20261210190904.ldm";
+  const fs::path file2       = tempInDir / "20261210191400.ldm";
+
+  {
+    std::ofstream ofs(file1.string(), std::ios::binary);
+    ofs.write(ar2vData.data(), static_cast<std::streamsize>(half));
+  }
+
+  NEXRADStreamOptions opts;
+
+  opts.inputDir       = tempInDir.string();
+  opts.outputDir      = tempOutDir.string();
+  opts.radarName      = "KTLX";
+  opts.onceOnly       = false;
+  opts.readAll        = false;
+  opts.killFiles      = true;
+  opts.pollIntervalMs = 50;
+
+  NEXRADStreamReader streamReader(opts);
+  std::atomic<bool> stopFlag{ false };
+  std::atomic<size_t> sweepCount{ 0 };
+
+  streamReader.setSweepCallback([&](const std::vector<std::shared_ptr<DataType> >&) {
+    sweepCount.fetch_add(1);
+  });
+
+  std::thread readerThread([&]() {
+    streamReader.listenDirectory(&stopFlag);
+  });
+
+  // Allow at least 2 polls while the first file is only half-written
+  std::this_thread::sleep_for(std::chrono::milliseconds(150));
+  BOOST_CHECK_EQUAL(sweepCount.load(), 0);
+  BOOST_CHECK(fs::exists(file1));
+
+  // Append the second half of the first file
+  {
+    std::ofstream ofs(file1.string(), std::ios::binary | std::ios::app);
+    ofs.write(ar2vData.data() + half, static_cast<std::streamsize>(ar2vData.size() - half));
+  }
+
+  for (int waitedMs = 0; (waitedMs < 1500) && (sweepCount.load() < 1); waitedMs += 25) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  BOOST_CHECK_EQUAL(sweepCount.load(), 1);
+
+  // Write a complete second volume file to trigger finalization and deletion of file1
+  {
+    std::ofstream ofs(file2.string(), std::ios::binary);
+    ofs.write(ar2vData.data(), static_cast<std::streamsize>(ar2vData.size()));
+  }
+
+  for (int waitedMs = 0; (waitedMs < 1500) && ((sweepCount.load() < 2) || fs::exists(file1)); waitedMs += 25) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+  BOOST_CHECK_EQUAL(sweepCount.load(), 2);
+  BOOST_CHECK(!fs::exists(file1));
+
+  stopFlag.store(true);
+  readerThread.join();
 
   fs::remove_all(tempInDir);
   fs::remove_all(tempOutDir);
