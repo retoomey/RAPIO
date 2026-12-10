@@ -12,23 +12,14 @@ jobs:
 
       - name: Install Core Dependencies via Homebrew
         run: |
-          brew install cmake ninja boost xz snappy
+          brew install boost snappy netcdf
 
-      - name: Configure & Build (Core)
+      - name: Configure & Build via autogen.sh
         id: build_step
         continue-on-error: true
         run: |
-          cmake -B build -G Ninja \
-            -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
-            -DRAPIO_BUILD_MRMS=OFF \
-            -DRAPIO_BUILD_NETCDF_MODULE=OFF \
-            -DRAPIO_BUILD_GDAL_MODULE=OFF \
-            -DRAPIO_BUILD_GRIB2_MODULE=OFF \
-            -DRAPIO_BUILD_HDF5_MODULE=OFF \
-            -DRAPIO_BUILD_IMAGE_MODULE=OFF \
-            -DRAPIO_BUILD_OPENCV=OFF
-          cmake --build build -j 3
+          ./autogen.sh
+          cmake --build BUILD -j 3
 
       - name: Open upterm SSH Session
         if: ${{ always() }}

@@ -16,14 +16,19 @@
   _Pragma("clang diagnostic push") \
   _Pragma("clang diagnostic ignored \"-Wunknown-warning-option\"") \
   _Pragma("clang diagnostic ignored \"-Wenum-constexpr-conversion\"") \
-  _Pragma("clang diagnostic ignored \"-Wconstant-logical-operand\"")
+  _Pragma("clang diagnostic ignored \"-Wconstant-logical-operand\"") \
+  _Pragma("clang diagnostic ignored \"-Wshadow\"")
 # else
-#  define BOOST_WRAP_PUSH _Pragma("clang diagnostic push")
+#  define BOOST_WRAP_PUSH \
+  _Pragma("clang diagnostic push") \
+  _Pragma("clang diagnostic ignored \"-Wshadow\"")
 # endif
 # define BOOST_WRAP_POP   _Pragma("clang diagnostic pop")
 
 #elif defined(__GNUC__) && !defined(__clang__)
-# define BOOST_WRAP_PUSH _Pragma("GCC diagnostic push")
+# define BOOST_WRAP_PUSH \
+  _Pragma("GCC diagnostic push") \
+  _Pragma("GCC diagnostic ignored \"-Wshadow\"")
 # define BOOST_WRAP_POP  _Pragma("GCC diagnostic pop")
 
 #else // if defined(__clang__)

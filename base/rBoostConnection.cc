@@ -173,20 +173,16 @@ BoostConnection::readLocal(const std::string& url, std::vector<char>& buf, size_
   // ---------------------------------------------------
   // Host resolve to ip list based on scheme and host name
   //
-  boost::asio::ip::tcp::resolver::query query(aURL.getHost(), scheme);
   boost::system::error_code err;
-  auto endpoints = myResolver.resolve(query, err);
-  boost::asio::ip::tcp::resolver::iterator end; // lists of ip:ports
+  auto endpoints = myResolver.resolve(aURL.getHost(), scheme, err);
 
   if (err) {
     fLogSevere("ERROR resolving host: {}", err.message());
     return 0;
   }
   #if 0
-  // NOTE: iterating moves this so connect fails
-  while (endpoints != end) {
-    boost::asio::ip::tcp::endpoint endpoint = *endpoints++;
-    std::cout << "ENDPOINT: " << endpoint << "\n";
+  for (const auto& entry : endpoints) {
+    std::cout << "ENDPOINT: " << entry.endpoint() << "\n";
   }
   #endif
 
