@@ -6,6 +6,7 @@
 #include <rRadialSet.h>
 #include <rConstants.h>
 #include <rConfigRadarInfo.h>
+#include <rIndexHistory.h>
 #include <iostream>
 #include <fstream>
 #include <filesystem>
@@ -441,6 +442,23 @@ BOOST_AUTO_TEST_CASE(TestTDWRNetcdfMultiDirAndFMLNotifications)
   BOOST_CHECK(hasGzInDir1);
   BOOST_CHECK(hasUncompressedInDir2);
   BOOST_CHECK(foundAt05FML);
+
+  for (const auto& outDirStr : { dir1, dir2 }) {
+    IndexHistory hist("TOKC");
+    BOOST_REQUIRE(hist.connect((fs::path(outDirStr) / "code_index.fam").string(), TimeDuration(), false, true));
+    BOOST_CHECK_GT(hist.getTotalRecords(), 0u);
+    std::vector<Record> indexedRecords;
+    hist.getAllRecords(indexedRecords);
+    BOOST_CHECK_GT(indexedRecords.size(), 0u);
+    for (const auto& rec : indexedRecords) {
+      const std::string resolvedPath = rec.getFileName();
+      BOOST_CHECK_MESSAGE(fs::exists(resolvedPath),
+        "Resolved TDWR FML record path does not exist on disk: " << resolvedPath);
+      BOOST_CHECK_MESSAGE(resolvedPath.rfind(outDirStr, 0) == 0,
+        "Resolved TDWR FML record path '" << resolvedPath << "' did not expand {indexlocation} to '" << outDirStr << "'");
+    }
+    hist.disconnect();
+  }
 
   fs::remove_all(dir1);
   fs::remove_all(dir2);

@@ -120,6 +120,7 @@ main(int argc, char * argv[])
   }
 
   const std::string verbose = opt.getString("verbose");
+
   Log::setSeverityString(verbose);
   fLogInfo("RAPIO Executing {}...", OS::getProcessName());
   fLogInfo("Build: ({})", OS::getBuildInfo());

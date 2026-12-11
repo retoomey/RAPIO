@@ -217,9 +217,9 @@ RadialSet::validateArrays(bool warn, float gateWidthMeters)
   auto az      = getAzimuthVector();
 
   if (az == nullptr) {
-    // Missing azimuth array will corrupt physical geolocation downstream;
-    // log severe error unconditionally as this is a last-resort fallback for corrupted Message 31 data.
-    fLogSevere("Radial set missing Azimuths, guessing from number of radials");
+    if (warn) {
+      fLogSevere("Radial set missing Azimuths, guessing from number of radials");
+    }
 
     /** Azimuth per radial */
     auto a = addFloat1D(Azimuth, "Degrees", { 0 });

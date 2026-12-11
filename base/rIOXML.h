@@ -60,6 +60,13 @@ public:
   static size_t
   writePTreeDataBuffer(std::shared_ptr<PTreeData> d, std::vector<char>& buf);
 
+  /** Serialize property tree to an XML string, optionally injecting a DOCTYPE line */
+  static std::string
+  serializePTreeToXML(
+    std::shared_ptr<PTreeData> d,
+    bool                       shouldIndent = true,
+    const std::string          & doctype = "");
+
 protected:
   /** Write property tree to URL */
   static bool
@@ -67,6 +74,7 @@ protected:
     const URL                  & path,
     std::shared_ptr<PTreeData> tree,
     bool                       shouldIndent = true,
-    bool                       console      = false);
+    bool                       console      = false,
+    const std::string          & doctype = "");
 };
 }

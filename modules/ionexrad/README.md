@@ -181,9 +181,9 @@ RAPIO /
 | Msg 31 `RHO` | `RhoHV` | `dimensionless` | `.netcdf[.gz]` | Correlation coefficient |
 | Msg 31 `SNR` | `SNRR` | `dB` | `.netcdf[.gz]` | Signal-to-noise ratio (reflectivity) |
 | Msg 31 `SND` | `SNRD` | `dB` | `.netcdf[.gz]` | Clutter mitigation power removed |
-| Msg 31 `RAD` (`-HVAN`)| `HVAzNoiseTable` | `degrees`, `dBm` | `.txt[.gz]` | Written on surveillance cuts (`waveform_type` 1 or 4) |
-| Msg 2 (`-MSG2`) | `RDAStatusTable` | Mixed | `.txt[.gz]` | 14 rows per message (1 per alarm code slot) |
-| Msg 3 (`-MSG3`) | `MSG3DataTable` | Mixed | `.txt[.gz]` | RDA communications, AME, transmitter & calibration telemetry |
+| Msg 31 `RAD` (`-HVAN`)| `HVAzNoiseTable` | `degrees`, `dBm` | `.xml[.gz]` | Written on surveillance cuts (`waveform_type` 1 or 4) |
+| Msg 2 (`-MSG2`) | `RDAStatusTable` | Mixed | `.xml[.gz]` | 14 rows per message (1 per alarm code slot) |
+| Msg 3 (`-MSG3`) | `MSG3DataTable` | Mixed | `.xml[.gz]` | RDA communications, AME, transmitter & calibration telemetry |
 
 ### Output Directory Structure & Notifications
 
@@ -197,7 +197,7 @@ Unless flat mode (`-f`) is enabled, outputs are written to:
 │       └── {YYYYMMDD-HHMMSS}.netcdf.gz
 └── RDAStatusTable/
     └── 00.00/
-        └── {YYYYMMDD-HHMMSS}.txt.gz
+        └── {YYYYMMDD-HHMMSS}.xml.gz
 ```
 Each sweep dispatches `NewVolume` (on cut 1 / start of volume) and `NewElevation` event records, followed by data records formatted with `<params>netcdf {indexlocation} {TypeName}/{Elevation}/{Filename}</params>` for downstream MRMS algorithms.
 

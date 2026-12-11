@@ -442,4 +442,54 @@ BOOST_AUTO_TEST_CASE(_IODataType_CSV_Empty_Table)
   remove(filename1.c_str());
   remove(filename2.c_str());
 }
+
+BOOST_AUTO_TEST_CASE(_IODataType_DataTable_XML_RoundTrip)
+{
+  auto dt = std::make_shared<DataTable>();
+
+  dt->setTypeName("HVAzNoiseTable");
+  dt->setSubType("00.50");
+  dt->setLocation(LLH(35.333f, -97.278f, 0.370f));
+  dt->setTime(Time::SecondsSinceEpoch(1771970449));
+  dt->setDataAttributeValue("System_Zdr", "0.25", "dB");
+
+  dt->addColumn("Azimuth", DataColumn::Type::Float, "degrees");
+  dt->addColumn("Count", DataColumn::Type::Integer, "dimensionless");
+  dt->addColumn("Label", DataColumn::Type::String, "text");
+
+  dt->addRow({ { "Azimuth", 359.75f }, { "Count", 1 }, { "Label", std::string("row0") } });
+  dt->addRow({ { "Azimuth", 0.25f }, { "Count", 2 }, { "Label", std::string("row1") } });
+
+  std::vector<char> buf;
+  IOConfig keys;
+
+  BOOST_REQUIRE_GT(IODataType::writeBuffer(dt, buf, keys, "xml"), 0u);
+  std::string xmlStr(buf.begin(), buf.end());
+  BOOST_CHECK(xmlStr.find("<!DOCTYPE datatable>") != std::string::npos);
+  BOOST_CHECK(xmlStr.find("<length units=\"Meters\" value=\"370.000000\"/>") != std::string::npos);
+
+  auto dtFromBuf = IODataType::readBuffer<DataTable>(buf, "xml");
+  BOOST_REQUIRE(dtFromBuf != nullptr);
+  BOOST_CHECK_EQUAL(dtFromBuf->getTypeName(), "HVAzNoiseTable");
+  BOOST_CHECK_EQUAL(dtFromBuf->getSubType(), "00.50");
+  BOOST_CHECK_EQUAL(dtFromBuf->getTime().getSecondsSinceEpoch(), 1771970449);
+  BOOST_CHECK_CLOSE(dtFromBuf->getLocation().getHeightKM(), 0.370f, 0.01f);
+  BOOST_CHECK_EQUAL(dtFromBuf->getRowCount(), 2u);
+  BOOST_CHECK_EQUAL(dtFromBuf->getColumn("Azimuth").getUnits(), "degrees");
+  BOOST_CHECK(dtFromBuf->getColumn("Azimuth").getType() == DataColumn::Type::Float);
+  BOOST_CHECK(dtFromBuf->getColumn("Count").getType() == DataColumn::Type::Integer);
+  BOOST_CHECK(dtFromBuf->getColumn("Label").getType() == DataColumn::Type::String);
+  BOOST_CHECK_EQUAL(dtFromBuf->getColumn("Label").getUnits(), "text");
+  BOOST_CHECK_CLOSE(dtFromBuf->getColumn("Azimuth").getCellAsFloat(0), 359.75f, 0.01f);
+  BOOST_CHECK_EQUAL(dtFromBuf->getColumn("Count").getCellAsInt(1), 2);
+  BOOST_CHECK_EQUAL(dtFromBuf->getColumn("Label").getCellAsString(1), "row1");
+
+  const std::string filename = "test_datatable_roundtrip.xml";
+  BOOST_REQUIRE(IODataType::write(dt, filename, "xml"));
+  auto dtFromFile = IODataType::read<DataTable>(filename, "xml");
+  BOOST_REQUIRE(dtFromFile != nullptr);
+  BOOST_CHECK_EQUAL(dtFromFile->getRowCount(), 2u);
+  BOOST_CHECK_EQUAL(dtFromFile->getColumn("Azimuth").getUnits(), "degrees");
+  remove(filename.c_str());
+}
 BOOST_AUTO_TEST_SUITE_END()

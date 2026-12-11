@@ -1903,8 +1903,8 @@ NEXRADDecoder::writeSweepToNetcdf(
     std::string factory = "netcdf";
     std::string ext     = ".netcdf";
     if (std::dynamic_pointer_cast<DataTable>(dt)) {
-      factory = "text";
-      ext     = ".txt";
+      factory = "xml";
+      ext     = ".xml";
     }
 
     fs::path targetPath;
@@ -1950,23 +1950,37 @@ NEXRADDecoder::writeSweepToNetcdf(
       fLogSevere("NEXRADDecoder: Failed writing {} to {}", typeName, targetPath.string());
       allSuccess = false;
     } else {
-      fLogInfo("NEXRADDecoder: Successfully wrote sweep NetCDF {}", targetPath.string());
-      std::string indexLocation = IOIndex::getIndexPath(outputDir);
+      fLogInfo("NEXRADDecoder: Successfully wrote sweep product {}", cfg.get("filename", targetPath.string()));
+      std::string indexLocation;
+      for (const auto& notifier : PluginNotifier::theNotifiers) {
+        if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(notifier)) {
+          std::string fmlDir;
+          fmlNotifier->getOutputFolder(notifyCfg, fmlDir, indexLocation);
+          break;
+        }
+      }
+      if (indexLocation.empty()) {
+        fs::path famPath = fs::path(outputDir) / "code_index.fam";
+        indexLocation = IOIndex::getIndexPath(famPath.string());
+      }
       for (auto rec : records) {
-        if ((rec.getParams().size() == 2) && (rec.getParams()[1].rfind(indexLocation, 0) == 0)) {
+        if (rec.getParams().size() == 2) {
           const std::string& fullPath = rec.getParams()[1];
-          std::string relPath;
-          if (fullPath.rfind(outputDir, 0) == 0) {
-            relPath = fullPath.substr(outputDir.size());
-          } else {
-            relPath = fs::relative(fullPath, outputDir).string();
+          const bool underIndex       = !indexLocation.empty() &&
+            (fullPath.rfind(indexLocation, 0) == 0) &&
+            (fullPath.size() > indexLocation.size()) &&
+            ((indexLocation.back() == '/') || (fullPath[indexLocation.size()] == '/'));
+          if (underIndex) {
+            std::string relPath = fullPath.substr(indexLocation.size());
+            while (!relPath.empty() && ((relPath.front() == '/') || (relPath.front() == '\\'))) {
+              relPath.erase(0, 1);
+            }
+            if (!relPath.empty()) {
+              std::string fact = rec.getParams()[0].empty() ? factory : rec.getParams()[0];
+              std::vector<std::string> newParams = { fact, indexLocation, relPath };
+              rec.setParams(newParams);
+            }
           }
-          while (!relPath.empty() && (relPath.front() == '/' || relPath.front() == '\\')) {
-            relPath.erase(0, 1);
-          }
-          std::string fact = rec.getParams()[0].empty() ? factory : rec.getParams()[0];
-          std::vector<std::string> newParams = { fact, indexLocation, relPath };
-          rec.setParams(newParams);
         }
         dispatchNotification(rec);
 

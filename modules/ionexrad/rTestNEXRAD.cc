@@ -11,6 +11,10 @@
 #include <rDataTable.h>
 #include <rMultiDataType.h>
 #include <rIODataType.h>
+#include <rIOURL.h>
+#include <rRecord.h>
+#include <rIndexHistory.h>
+#include <rFMLRecordNotifier.h>
 #include <iostream>
 #include <fstream>
 #include <vector>
@@ -500,6 +504,8 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
     rad.has_vol_block                = true;
     rad.vol_block.site_lat           = 35.333f;
     rad.vol_block.site_lon           = -97.278f;
+    rad.vol_block.site_ht            = 370;
+    rad.vol_block.zdr_calibration    = 0.45f;
     rad.has_elev_block               = true;
     rad.elev_block.waveform_type     = 1;
     rad.has_rad_block                = true;
@@ -522,10 +528,20 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
       if (tbl->getTypeName() == "HVAzNoiseTable") {
         foundHVAN = true;
         BOOST_CHECK_EQUAL(tbl->getRowCount(), 2);
+        BOOST_CHECK_EQUAL(tbl->getColumn("Azimuth").getUnits(), "degrees");
+        BOOST_CHECK_EQUAL(tbl->getColumn("HorizontalNoise").getUnits(), "dimensionless");
+        BOOST_CHECK_EQUAL(tbl->getColumn("VerticalNoise").getUnits(), "dimensionless");
       } else if (tbl->getTypeName() == "RDAStatusTable") {
         foundMsg2 = true;
         BOOST_CHECK_EQUAL(tbl->getRowCount(), 14);
         BOOST_CHECK_CLOSE(tbl->getColumn("RDABuildNumber").getCellAsFloat(0), 19.0f, 0.01f);
+        BOOST_CHECK_EQUAL(tbl->getColumn("AverageTransmitterPower").getUnits(), "W");
+        BOOST_CHECK_EQUAL(tbl->getColumn("HorzZHCalibrationCorrection").getUnits(), "dB");
+        BOOST_CHECK_EQUAL(tbl->getColumn("BypassMapGenerationDate").getUnits(), "d");
+        BOOST_CHECK_EQUAL(tbl->getColumn("BypassMapGenerationTime").getUnits(), "minutes");
+        BOOST_CHECK_EQUAL(tbl->getColumn("ClutterFilterMapGenerationDate").getUnits(), "d");
+        BOOST_CHECK_EQUAL(tbl->getColumn("ClutterFilterMapGenerationTime").getUnits(), "minutes");
+        BOOST_CHECK_EQUAL(tbl->getColumn("VertZHCalibrationCorrection").getUnits(), "dB");
       } else if (tbl->getTypeName() == "MSG3DataTable") {
         foundMsg3 = true;
         BOOST_CHECK_EQUAL(tbl->getRowCount(), 1);
@@ -534,6 +550,117 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
     }
   }
   BOOST_CHECK(foundHVAN && foundMsg2 && foundMsg3);
+
+  namespace fs = std::filesystem;
+  fs::path tempOutDir    = fs::temp_directory_path() / "test_nexrad_metadata_xml";
+  fs::path tempOutUncomp = fs::temp_directory_path() / "test_nexrad_metadata_xml_uncomp";
+
+  fs::remove_all(tempOutDir);
+  fs::remove_all(tempOutUncomp);
+  fs::create_directories(tempOutDir);
+  fs::create_directories(tempOutUncomp);
+
+  BOOST_REQUIRE(NEXRADDecoder::writeSweepToNetcdf(outputs, tempOutDir.string(), false, false));
+
+  const fs::path hvanGzPath = tempOutDir / "HVAzNoiseTable" / "00.50" / "20230520-140000.xml.gz";
+  const fs::path rdaGzPath  = tempOutDir / "RDAStatusTable" / "00.00" / "20230520-140000.xml.gz";
+  const fs::path msg3GzPath = tempOutDir / "MSG3DataTable" / "00.00" / "20230520-140000.xml.gz";
+
+  BOOST_CHECK(fs::exists(hvanGzPath));
+  BOOST_CHECK(fs::exists(rdaGzPath));
+  BOOST_CHECK(fs::exists(msg3GzPath));
+
+  // Verify no .txt or .txt.gz files were created anywhere in tempOutDir
+  for (const auto& entry : fs::recursive_directory_iterator(tempOutDir)) {
+    const std::string pstr = entry.path().string();
+    BOOST_CHECK_MESSAGE(pstr.find(".txt") == std::string::npos,
+      "Unexpected .txt output file found: " << pstr);
+  }
+
+  // Verify FML notifications use clean 3-token xml {indexlocation} <relPath>
+  bool foundHvanFml = false;
+  bool foundRdaFml  = false;
+
+  for (const auto& entry : fs::directory_iterator(tempOutDir / "code_index.fam")) {
+    if (entry.path().extension() == ".fml") {
+      std::ifstream ifs(entry.path().string());
+      std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
+      if (content.find("<params>xml {indexlocation} HVAzNoiseTable/00.50/20230520-140000.xml.gz </params>") !=
+        std::string::npos)
+      {
+        foundHvanFml = true;
+      }
+      if (content.find("<params>xml {indexlocation} RDAStatusTable/00.00/20230520-140000.xml.gz </params>") !=
+        std::string::npos)
+      {
+        foundRdaFml = true;
+      }
+    }
+  }
+  BOOST_CHECK(foundHvanFml);
+  BOOST_CHECK(foundRdaFml);
+
+  // Verify raw decompressed XML payload contains DOCTYPE and height in Meters
+  {
+    std::vector<char> xmlBytes;
+    BOOST_REQUIRE_GT(IOURL::read(URL(hvanGzPath.string()), xmlBytes), 0);
+    std::string xmlStr(xmlBytes.begin(), xmlBytes.end());
+    BOOST_CHECK(xmlStr.find("<!DOCTYPE datatable>") != std::string::npos);
+    BOOST_CHECK(xmlStr.find("<length units=\"Meters\" value=\"370.000000\"/>") != std::string::npos);
+  }
+
+  // Round-trip read HVAzNoiseTable directly via IODataType::read<DataTable>
+  auto hvanRead = IODataType::read<DataTable>(hvanGzPath.string(), "xml");
+
+  BOOST_REQUIRE(hvanRead != nullptr);
+  BOOST_CHECK_EQUAL(hvanRead->getTypeName(), "HVAzNoiseTable");
+  BOOST_CHECK_EQUAL(hvanRead->getRowCount(), 2u);
+  BOOST_CHECK_EQUAL(hvanRead->getSubType(), "00.50");
+  BOOST_CHECK_EQUAL(hvanRead->getColumn("Azimuth").getUnits(), "degrees");
+  BOOST_CHECK_CLOSE(hvanRead->getLocation().getLatitudeDeg(), 35.333f, 0.01f);
+  BOOST_CHECK_CLOSE(hvanRead->getLocation().getLongitudeDeg(), -97.278f, 0.01f);
+  BOOST_CHECK_CLOSE(hvanRead->getLocation().getHeightKM(), 0.370f, 0.01f);
+  {
+    std::string sysZdrStr;
+    BOOST_REQUIRE(hvanRead->getString("System_Zdr", sysZdrStr));
+    BOOST_CHECK_CLOSE(std::stof(sysZdrStr), 0.45f, 0.01f);
+    std::string sysZdrUnit;
+    BOOST_REQUIRE(hvanRead->getGlobalAttributes()->getString("System_Zdr-unit", sysZdrUnit));
+    BOOST_CHECK_EQUAL(sysZdrUnit, "dB");
+  }
+
+  // Round-trip read HVAzNoiseTable via IndexHistory + rec.createObject()
+  {
+    IndexHistory hist("KTLX");
+    BOOST_REQUIRE(hist.connect((tempOutDir / "code_index.fam").string(), TimeDuration(), false, true));
+    auto hvanRecs = hist.getRecords("HVAzNoiseTable", "00.50");
+    BOOST_REQUIRE_EQUAL(hvanRecs.size(), 1u);
+    auto obj = std::dynamic_pointer_cast<DataTable>(hvanRecs.front().createObject());
+    BOOST_REQUIRE(obj != nullptr);
+    BOOST_CHECK_EQUAL(obj->getTypeName(), "HVAzNoiseTable");
+    BOOST_CHECK_EQUAL(obj->getRowCount(), 2u);
+    BOOST_CHECK_EQUAL(obj->getColumn("Azimuth").getUnits(), "degrees");
+    BOOST_CHECK_CLOSE(obj->getLocation().getHeightKM(), 0.370f, 0.01f);
+    hist.disconnect();
+  }
+
+  // Round-trip read RDAStatusTable via IODataType::read<DataTable>
+  auto rdaRead = IODataType::read<DataTable>(rdaGzPath.string(), "xml");
+
+  BOOST_REQUIRE(rdaRead != nullptr);
+  BOOST_CHECK_EQUAL(rdaRead->getTypeName(), "RDAStatusTable");
+  BOOST_CHECK_EQUAL(rdaRead->getRowCount(), 14u);
+  BOOST_CHECK_EQUAL(rdaRead->getColumn("AverageTransmitterPower").getUnits(), "W");
+  BOOST_CHECK_EQUAL(rdaRead->getColumn("HorzZHCalibrationCorrection").getUnits(), "dB");
+  BOOST_CHECK_CLOSE(rdaRead->getColumn("RDABuildNumber").getCellAsFloat(0), 19.0f, 0.01f);
+
+  // Also verify uncompressed mode writes .xml without .gz
+  BOOST_REQUIRE(NEXRADDecoder::writeSweepToNetcdf(outputs, tempOutUncomp.string(), false, true));
+  BOOST_CHECK(fs::exists(tempOutUncomp / "HVAzNoiseTable" / "00.50" / "20230520-140000.xml"));
+  BOOST_CHECK(!fs::exists(tempOutUncomp / "HVAzNoiseTable" / "00.50" / "20230520-140000.xml.gz"));
+
+  fs::remove_all(tempOutDir);
+  fs::remove_all(tempOutUncomp);
 }
 
 // 7. Azimuthal Alignment (-A) and Nyquist Mutually Exclusive Storage
@@ -614,10 +741,32 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
   BOOST_CHECK(!fs::exists(tempInDir / "KATX_match.ar2v"));
   BOOST_CHECK(fs::exists(tempInDir / "OTHER_KTLX_ignore.ar2v"));
 
-  bool foundFML = false;
+  size_t fmlCount           = 0;
+  bool foundFML             = false;
+  bool foundNewVolumeFML    = false;
+  bool foundNewElevationFML = false;
+  bool foundReflectivityFML = false;
+
+  auto hasSuffixWithTimestamp = [](const std::string& fname, const std::string& suffix) {
+      return (fname.size() > suffix.size()) &&
+             (fname.compare(fname.size() - suffix.size(), suffix.size(), suffix) == 0);
+    };
 
   for (const auto& entry : fs::directory_iterator(tempOutDir / "code_index.fam")) {
     if (entry.path().extension() == ".fml") {
+      ++fmlCount;
+      const std::string fname = entry.path().filename().string();
+      BOOST_CHECK_MESSAGE(fname.find("__") == std::string::npos,
+        "Unexpected double underscore in FML filename: " << fname);
+
+      if (hasSuffixWithTimestamp(fname, "_NewVolume_KATX_Event.fml")) {
+        foundNewVolumeFML = true;
+      } else if (hasSuffixWithTimestamp(fname, "_NewElevation_KATX_Event.fml")) {
+        foundNewElevationFML = true;
+      } else if (hasSuffixWithTimestamp(fname, "_Reflectivity_00.50_KATX_netcdf.fml")) {
+        foundReflectivityFML = true;
+      }
+
       std::ifstream ifs(entry.path().string());
       std::string content((std::istreambuf_iterator<char>(ifs)), std::istreambuf_iterator<char>());
       if ((content.find("<params>netcdf {indexlocation}") != std::string::npos) &&
@@ -627,7 +776,35 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_DIRECTORY_AND_NETCDF_FML_OUTPUT)
       }
     }
   }
+  BOOST_CHECK_GT(fmlCount, 0u);
   BOOST_CHECK(foundFML);
+  BOOST_CHECK(foundNewVolumeFML);
+  BOOST_CHECK(foundNewElevationFML);
+  BOOST_CHECK(foundReflectivityFML);
+
+  // Verify round-trip FMLIndex / IndexHistory resolution of {indexlocation}
+  {
+    IndexHistory hist("KATX");
+    BOOST_REQUIRE(hist.connect((tempOutDir / "code_index.fam").string(), TimeDuration(), false, true));
+    BOOST_CHECK(hist.isConnected());
+
+    std::vector<Record> indexedRecords;
+    hist.getAllRecords(indexedRecords);
+    BOOST_CHECK_GT(indexedRecords.size(), 0u);
+
+    auto refRecs = hist.getRecords("Reflectivity", "00.50");
+    BOOST_CHECK_GT(refRecs.size(), 0u);
+
+    for (const auto& rec : indexedRecords) {
+      const std::string resolvedPath = rec.getFileName();
+      BOOST_CHECK_MESSAGE(fs::exists(resolvedPath),
+        "Resolved FML record path does not exist on disk: " << resolvedPath);
+      BOOST_CHECK_MESSAGE(resolvedPath.rfind(tempOutDir.string(), 0) == 0,
+        "Resolved FML record path '" << resolvedPath << "' did not expand {indexlocation} to '" << tempOutDir.string() <<
+        "'");
+    }
+    hist.disconnect();
+  }
 
   fs::remove_all(tempInDir);
   fs::remove_all(tempOutDir);
@@ -646,9 +823,9 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_REALTIME_GROWING_FILE_TAILING)
   fs::create_directories(tempOutDir);
 
   std::vector<char> ar2vData = createSyntheticNEXRAD();
-  const size_t half          = ar2vData.size() / 2;
-  const fs::path file1       = tempInDir / "20261210190904.ldm";
-  const fs::path file2       = tempInDir / "20261210191400.ldm";
+  const size_t half    = ar2vData.size() / 2;
+  const fs::path file1 = tempInDir / "20261210190904.ldm";
+  const fs::path file2 = tempInDir / "20261210191400.ldm";
 
   {
     std::ofstream ofs(file1.string(), std::ios::binary);
@@ -675,7 +852,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_REALTIME_GROWING_FILE_TAILING)
 
   std::thread readerThread([&]() {
     streamReader.listenDirectory(&stopFlag);
-  });
+    });
 
   // Allow at least 2 polls while the first file is only half-written
   std::this_thread::sleep_for(std::chrono::milliseconds(150));
@@ -710,6 +887,140 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_REALTIME_GROWING_FILE_TAILING)
 
   fs::remove_all(tempInDir);
   fs::remove_all(tempOutDir);
+}
+
+// RadialSet::Create initializes default Azimuth vector cleanly and postRead validation remains intact
+BOOST_AUTO_TEST_CASE(TEST_RADIALSET_CREATE_AND_POSTREAD_AZIMUTHS)
+{
+  const size_t numRadials = 360;
+  const size_t numGates   = 16;
+  auto rs = RadialSet::Create("Reflectivity", "dBZ", LLH(35.333, -97.278, 0.37), Time(), 0.5f, 2000.0f, 250.0f,
+      numRadials, numGates);
+
+  BOOST_REQUIRE(rs != nullptr);
+
+  auto azVec = rs->getAzimuthVector();
+
+  BOOST_REQUIRE(azVec != nullptr);
+  auto& az = azVec->ref();
+
+  BOOST_REQUIRE_EQUAL(az.size(), numRadials);
+  BOOST_CHECK_CLOSE(az[0], 0.0f, 0.001f);
+  BOOST_CHECK_CLOSE(az[1], 1.0f, 0.001f);
+  BOOST_CHECK_CLOSE(az[numRadials - 1], 359.0f, 0.001f);
+
+  BOOST_REQUIRE(rs->getBeamWidthVector() != nullptr);
+  BOOST_REQUIRE(rs->getGateWidthVector() != nullptr);
+
+  // postRead preserves populated Azimuth values
+  az[0] = 0.25f;
+  IOConfig cfg;
+
+  rs->postRead(cfg);
+  BOOST_CHECK_CLOSE(rs->getAzimuthRef()[0], 0.25f, 0.001f);
+
+  // postRead still reconstructs missing Azimuths via validateArrays(true, ...)
+  rs->deleteArrayName(RadialSet::Azimuth);
+  BOOST_REQUIRE(rs->getAzimuthVector() == nullptr);
+  Log::pauseLogging();
+  rs->postRead(cfg);
+  Log::restartLogging();
+
+  auto rebuiltAz = rs->getAzimuthVector();
+
+  BOOST_REQUIRE(rebuiltAz != nullptr);
+  const auto& rebuilt = rebuiltAz->ref();
+
+  BOOST_REQUIRE_EQUAL(rebuilt.size(), numRadials);
+  BOOST_CHECK_CLOSE(rebuilt[0], 0.0f, 0.001f);
+  BOOST_CHECK_CLOSE(rebuilt[1], 1.0f, 0.001f);
+  BOOST_CHECK_CLOSE(rebuilt[numRadials - 1], 359.0f, 0.001f);
+}
+
+// Verify Record::getIDString() omits underscores for empty components
+BOOST_AUTO_TEST_CASE(TEST_RECORD_GET_ID_STRING)
+{
+  Time t(2026, 12, 10, 19, 31, 26, 0.616);
+
+  // Event data record with empty subtype
+  Record eventRec({ "Event", "0" }, "Event", t, "NewVolume", "");
+
+  eventRec.setSourceName("KBYX");
+  const std::string eventId = eventRec.getIDString();
+
+  BOOST_CHECK_EQUAL(eventId.find("__"), std::string::npos);
+  BOOST_CHECK_EQUAL(eventId, eventRec.getTimeString() + "_NewVolume_KBYX_Event");
+
+  // Normal sweep data record with non-empty subtype
+  Record sweepRec({ "netcdf", "Reflectivity/00.50/file.netcdf.gz" }, "netcdf", t, "Reflectivity", "00.50");
+
+  sweepRec.setSourceName("KATX");
+  const std::string sweepId = sweepRec.getIDString();
+
+  BOOST_CHECK_EQUAL(sweepId.find("__"), std::string::npos);
+  BOOST_CHECK_EQUAL(sweepId, sweepRec.getTimeString() + "_Reflectivity_00.50_KATX_netcdf");
+
+  // Data record with empty dataType, subType, sourceName, and empty params[0]
+  Record emptyFieldsRec({ "" }, "", t, "", "");
+  const std::string emptyFieldsId = emptyFieldsRec.getIDString();
+
+  BOOST_CHECK_EQUAL(emptyFieldsId.find("__"), std::string::npos);
+  BOOST_CHECK_EQUAL(emptyFieldsId, emptyFieldsRec.getTimeString());
+
+  // Non-data record (empty params) with sourceName
+  Record nonDataRec({ }, "", t, "Ignored", "Ignored");
+
+  nonDataRec.setSourceName("KATX");
+  const std::string nonDataId = nonDataRec.getIDString();
+
+  BOOST_CHECK_EQUAL(nonDataId.find("__"), std::string::npos);
+  BOOST_CHECK_EQUAL(nonDataId, nonDataRec.getTimeString() + "_KATX");
+}
+
+BOOST_AUTO_TEST_CASE(TEST_FML_RECORD_NOTIFIER_OUTPUT_FOLDER)
+{
+  FMLRecordNotifier defaultFam;
+  std::string outDir, idxLoc;
+
+  IOConfig cfg1;
+
+  cfg1.set("outputfolder", "/tmp/KBYX");
+  defaultFam.getOutputFolder(cfg1, outDir, idxLoc);
+  BOOST_CHECK_EQUAL(outDir, "/tmp/KBYX/code_index.fam/");
+  BOOST_CHECK_EQUAL(idxLoc, "/tmp/KBYX");
+
+  IOConfig cfg2;
+
+  cfg2.set("outputfolder", "/tmp/KBYX/");
+  defaultFam.getOutputFolder(cfg2, outDir, idxLoc);
+  BOOST_CHECK_EQUAL(outDir, "/tmp/KBYX/code_index.fam/");
+  BOOST_CHECK_EQUAL(idxLoc, "/tmp/KBYX");
+
+  IOConfig cfg3;
+
+  cfg3.set("outputfolder", "/tmp/multi_out");
+  cfg3.set("outputsubfolder", "KBYX");
+  defaultFam.getOutputFolder(cfg3, outDir, idxLoc);
+  BOOST_CHECK_EQUAL(outDir, "/tmp/multi_out/KBYX/code_index.fam/");
+  BOOST_CHECK_EQUAL(idxLoc, "/tmp/multi_out/KBYX");
+
+  FMLRecordNotifier explicitFam;
+
+  explicitFam.initialize("/tmp/KBYX/code_index.fam");
+  IOConfig cfg4;
+
+  cfg4.set("outputfolder", "/tmp/ignored");
+  cfg4.set("outputsubfolder", "KBYX");
+  explicitFam.getOutputFolder(cfg4, outDir, idxLoc);
+  BOOST_CHECK_EQUAL(outDir, "/tmp/KBYX/code_index.fam/");
+  BOOST_CHECK_EQUAL(idxLoc, "/tmp/KBYX");
+
+  FMLRecordNotifier explicitFamSlash;
+
+  explicitFamSlash.initialize("/tmp/KBYX/code_index.fam/");
+  explicitFamSlash.getOutputFolder(cfg4, outDir, idxLoc);
+  BOOST_CHECK_EQUAL(outDir, "/tmp/KBYX/code_index.fam/");
+  BOOST_CHECK_EQUAL(idxLoc, "/tmp/KBYX");
 }
 
 BOOST_AUTO_TEST_SUITE_END()

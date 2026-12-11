@@ -96,28 +96,54 @@ FMLRecordNotifier::getOutputFolder(IOConfig& outputParams,
   // on the notifier param line:
   outputDir = myOutputDir.empty() ? outputinfo : myOutputDir;
 
-  // Now add any require subfolder to our output dir.
+  auto stripTrailingSlashes = [](std::string& dir) {
+      while ((dir.size() > 1) && (dir.back() == '/')) {
+        dir.pop_back();
+      }
+    };
+
+  stripTrailingSlashes(outputDir);
+
+  // Now add any required subfolder to our output dir (unless an explicit .fam path was given).
   const std::string subfolder = outputParams.get("outputsubfolder");
 
-  if (!subfolder.empty()) {
-    outputDir = outputDir + "/" + subfolder;
+  if (!subfolder.empty() && !Strings::endsWith(outputDir, ".fam")) {
+    if (outputDir == "/") {
+      outputDir += subfolder;
+    } else if (outputDir.empty()) {
+      outputDir = subfolder;
+    } else {
+      outputDir = outputDir + "/" + subfolder;
+    }
+    stripTrailingSlashes(outputDir);
   }
 
-  outputDir += "/";
+  // Ensure famDir points to the .fam directory without a trailing slash so
+  // IOIndex::getIndexPath (URL::getDirName) returns the parent data root.
+  std::string famDir = outputDir;
+
+  if (!Strings::endsWith(famDir, ".fam")) {
+    if (famDir.empty()) {
+      famDir = "code_index.fam";
+    } else if (famDir == "/") {
+      famDir = "/code_index.fam";
+    } else {
+      famDir += "/code_index.fam";
+    }
+  }
 
   // Find the macro indexLocation from cache or create it
   // We have to check this each time because the output directory
-  // can be different for each writer.  We can cache per output path though
-  auto indexPath = myIndexPaths.find(outputDir);
+  // can be different for each writer.  We can cache per fam path though
+  auto indexPath = myIndexPaths.find(famDir);
 
   if (indexPath == myIndexPaths.end()) {
-    indexLocation = myIndexPaths[outputDir] = IOIndex::getIndexPath(outputDir);
+    indexLocation = myIndexPaths[famDir] = IOIndex::getIndexPath(famDir);
   } else {
     indexLocation = indexPath->second;
   }
 
-  // Append code_index.fam always for fam (We decided this is less confusing in operations)
-  outputDir = outputDir + "code_index.fam/"; // ...then put in subfolder of default output
+  outputDir = famDir + "/"; // Write .fml files inside the .fam directory
 } // FMLRecordNotifier::getOutputFolder
 
 void

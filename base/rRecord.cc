@@ -35,7 +35,12 @@ Record::getIDString() const
 
   // If data record, use the selection fields
   if (isData()) {
-    id << '_' << myDataType << '_' << mySubType;
+    if (!myDataType.empty()) {
+      id << '_' << myDataType;
+    }
+    if (!mySubType.empty()) {
+      id << '_' << mySubType;
+    }
   }
 
   // Add sourcename to avoid data stomping with multi-radar output
@@ -49,11 +54,13 @@ Record::getIDString() const
     // Data source type
     const std::string dataSourceType = getDataSourceType();
 
-    id << '_' << dataSourceType;
+    if (!dataSourceType.empty()) {
+      id << '_' << dataSourceType;
+    }
   }
 
   return id.str();
-}
+} // Record::getIDString
 
 Record::Record()
 {

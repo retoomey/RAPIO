@@ -34,7 +34,13 @@ public:
   static bool
   stringToType(const std::string& str, Type& outType);
 
-  DataColumn(Type t);
+  DataColumn(Type t, const std::string& units = "dimensionless");
+
+  const std::string&
+  getUnits() const { return myUnits; }
+
+  void
+  setUnits(const std::string& units){ myUnits = units.empty() ? "dimensionless" : units; }
 
   void
   push_back(int val);
@@ -121,6 +127,7 @@ public:
 
 private:
   Type myType;
+  std::string myUnits = "dimensionless";
   std::variant<std::vector<int>, std::vector<float>, std::vector<std::string> > myData;
 };
 
@@ -135,7 +142,10 @@ public:
   DataTable(){ myDataType = "DataTable"; }
 
   void
-  addColumn(const std::string& name, DataColumn::Type type);
+  addColumn(const std::string& name, DataColumn::Type type, const std::string& units = "dimensionless");
+
+  void
+  setColumnUnits(const std::string& name, const std::string& units);
 
   const std::vector<std::string>&
   getColumnNames() const { return myColumnOrder; }
@@ -149,6 +159,9 @@ public:
   // Feel like this API is dangerous.  Can lead to jagged tables
   DataColumn&
   getColumn(const std::string& name);
+
+  const DataColumn&
+  getColumn(const std::string& name) const;
 
   size_t
   getRowCount() const;
@@ -184,6 +197,10 @@ public:
  */
 class PTreeDataTable : public PTreeDataSpecializer {
 public:
+  /** Convert a DataTable into a WDSS-II-compatible <datatable> PTreeData tree. */
+  static std::shared_ptr<PTreeData>
+  toPTreeData(const std::shared_ptr<DataTable>& table);
+
   virtual std::shared_ptr<DataType>
   downcastPTreeDataType(IOConfig& config, std::shared_ptr<DataType> in) override;
 };

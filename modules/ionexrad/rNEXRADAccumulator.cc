@@ -965,6 +965,7 @@ NEXRADAccumulator::buildHVAzNoiseTable()
   };
 
   table->setSchema(schema);
+  table->setColumnUnits("Azimuth", "degrees");
 
   for (const auto& rad : myCurrentRadials) {
     std::map<std::string, DataValue> row;
@@ -1086,6 +1087,13 @@ NEXRADAccumulator::materializePendingTables()
       { "StatusVersion",                   DataColumn::Type::Integer                       }
     };
     table->setSchema(schema);
+    table->setColumnUnits("AverageTransmitterPower", "W");
+    table->setColumnUnits("HorzZHCalibrationCorrection", "dB");
+    table->setColumnUnits("BypassMapGenerationDate", "d");
+    table->setColumnUnits("BypassMapGenerationTime", "minutes");
+    table->setColumnUnits("ClutterFilterMapGenerationDate", "d");
+    table->setColumnUnits("ClutterFilterMapGenerationTime", "minutes");
+    table->setColumnUnits("VertZHCalibrationCorrection", "dB");
 
     float build_number = static_cast<float>(msg2.rda_build_number);
     if ((build_number / 100.0f) > 2.0f) {

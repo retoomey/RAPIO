@@ -9,6 +9,7 @@
 
 // Default built in DataType support
 #include "rDataTable.h"
+#include <fstream>
 
 using namespace rapio;
 
@@ -37,7 +38,23 @@ IOXML::initialize()
 std::shared_ptr<DataType>
 IOXML::createDataTypeFromBuffer(std::vector<char>& buffer)
 {
-  return (readPTreeDataBuffer(buffer));
+  std::shared_ptr<PTreeData> xml = readPTreeDataBuffer(buffer);
+
+  if (xml) {
+    try {
+      auto firsttag = xml->getTree()->getFirstChildName();
+      auto fmt      = getIOSpecializer(firsttag);
+      std::shared_ptr<PTreeDataSpecializer> pFmt =
+        std::dynamic_pointer_cast<PTreeDataSpecializer>(fmt);
+      if (pFmt != nullptr) {
+        IOConfig emptyConfig;
+        return pFmt->downcastPTreeDataType(emptyConfig, xml);
+      }
+    } catch (const std::exception& e) {
+      fLogSevere("Failure specializing PTreeData from buffer: {}", e.what());
+    }
+  }
+  return xml;
 }
 
 size_t
@@ -45,6 +62,19 @@ IOXML::encodeDataTypeBuffer(std::shared_ptr<DataType> dt, std::vector<char>& buf
   IOConfig   &
 )
 {
+  if (auto table = std::dynamic_pointer_cast<DataTable>(dt)) {
+    auto ptree = PTreeDataTable::toPTreeData(table);
+    if (ptree) {
+      std::string out = serializePTreeToXML(ptree, true, "<!DOCTYPE datatable>");
+      buffer.assign(out.begin(), out.end());
+      if (!buffer.empty() && (buffer.back() != 0)) {
+        buffer.push_back('\0');
+      }
+      return buffer.size();
+    }
+    return 0;
+  }
+
   std::shared_ptr<PTreeData> ptree = std::dynamic_pointer_cast<PTreeData>(dt);
 
   if (ptree) {
@@ -135,12 +165,41 @@ IOXML::writePTreeDataBuffer(std::shared_ptr<PTreeData> d, std::vector<char>& buf
   return buf.size();
 }
 
+std::string
+IOXML::serializePTreeToXML(
+  std::shared_ptr<PTreeData> d,
+  bool                       shouldIndent,
+  const std::string          & doctype)
+{
+  const auto& n = d->getTree()->node;
+  auto settings = boost::property_tree::xml_writer_make_settings<std::string>(' ', shouldIndent ? 1 : 0);
+  std::stringstream ss;
+
+  boost::property_tree::write_xml(ss, n, settings);
+  std::string out = ss.str();
+
+  if (!doctype.empty()) {
+    size_t declEnd = out.find("?>");
+    if (declEnd != std::string::npos) {
+      size_t insertPos = declEnd + 2;
+      if ((insertPos < out.size()) && (out[insertPos] == '\n')) {
+        ++insertPos;
+      }
+      out.insert(insertPos, doctype + "\n");
+    } else {
+      out.insert(0, doctype + "\n");
+    }
+  }
+  return out;
+}
+
 bool
 IOXML::writeURL(
   const URL                  & path,
   std::shared_ptr<PTreeData> tree,
   bool                       shouldIndent,
-  bool                       console)
+  bool                       console,
+  const std::string          & doctype)
 {
   // We know that PTree hides a boost node...
   const auto& n = tree->getTree()->node;
@@ -154,6 +213,25 @@ IOXML::writeURL(
   Strings::toLower(base);
   console = base == ".xml";
 
+  if (!doctype.empty()) {
+    std::string out = serializePTreeToXML(tree, shouldIndent, doctype);
+    if (console) {
+      std::cout << out;
+      return true;
+    }
+    if (path.isLocal()) {
+      std::ofstream ofs(path.toString(), std::ios::binary);
+      if (!ofs) {
+        fLogSevere("Can't open local file for writing XML at {}", path.toString());
+        return false;
+      }
+      ofs.write(out.data(), static_cast<std::streamsize>(out.size()));
+      return ofs.good();
+    }
+    fLogSevere("Can't write to a remote URL at {}", path.toString());
+    return false;
+  }
+
   if (console) {
     boost::property_tree::write_xml(std::cout, n, settings);
   } else {
@@ -165,7 +243,7 @@ IOXML::writeURL(
     }
   }
   return true;
-}
+} // IOXML::writeURL
 
 bool
 IOXML::encodeDataType(std::shared_ptr<DataType> dt,
@@ -188,12 +266,17 @@ IOXML::encodeDataType(std::shared_ptr<DataType> dt,
   bool successful = false;
 
   try{
-    std::shared_ptr<PTreeData> xml = std::dynamic_pointer_cast<PTreeData>(dt);
-    if (xml != nullptr) {
+    if (auto table = std::dynamic_pointer_cast<DataTable>(dt)) {
+      table->preWrite(keys);
+      auto ptree = PTreeDataTable::toPTreeData(table);
+      if (ptree != nullptr) {
+        successful = writeURL(filename, ptree, true, false, "<!DOCTYPE datatable>");
+      }
+      table->postWrite(keys);
+    } else if (std::shared_ptr<PTreeData> xml = std::dynamic_pointer_cast<PTreeData>(dt)) {
       xml->preWrite(keys); // maybe needed, shouldn't hurt
-      writeURL(filename, xml, true, false);
+      successful = writeURL(filename, xml, true, false);
       xml->postWrite(keys);
-      successful = true;
     }
   }catch (std::exception& e) {
     fLogSevere("XML create error: {} {}", filename, e.what());
