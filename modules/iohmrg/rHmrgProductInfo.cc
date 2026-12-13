@@ -6,7 +6,7 @@
 using namespace rapio;
 using namespace std;
 
-const float ProductInfo::UNDEFINED = 12345.0;
+const float ProductInfo::UNDEFINED = 12345.0f;
 
 void
 ProductInfoSet::readConfigFile()
@@ -30,34 +30,36 @@ ProductInfoSet::readConfigFile()
         if (s.empty()) { continue; }
         if (s[0] == '#') { continue; } // comments on first column
 
-        std::string hdrDummy, comment, ref_line;
         std::string varName, varUnit, varPrefix, w2Name, w2Unit;
         std::string productDir, temp;
-        float varMissing, w2Missing, varNoCoverage, w2NoCoverage;
-        int varScale;
+        float varMissing    = ProductInfo::UNDEFINED;
+        float w2Missing     = ProductInfo::UNDEFINED;
+        float varNoCoverage = ProductInfo::UNDEFINED;
+        float w2NoCoverage  = ProductInfo::UNDEFINED;
+        int varScale        = 0;
 
         try{
           std::istringstream line{ s };
 
           // Just snag each of the unique fields
-          line >> varName;
-          line >> varUnit;
-          line >> varPrefix;
-          line >> productDir;
-          line >> temp;
-          varMissing = (temp == "none") ? ProductInfo::UNDEFINED : std::stof(temp.c_str());
-          line >> temp;
-          varNoCoverage = (temp == "none") ? ProductInfo::UNDEFINED : std::stof(temp.c_str());
-          line >> varScale;
-          line >> w2Name;
-          line >> w2Unit;
-          line >> w2Missing;
-          line >> w2NoCoverage;
+          if (!(line >> varName >> varUnit >> varPrefix >> productDir >> temp)) {
+            continue;
+          }
+          varMissing = (temp == "none") ? ProductInfo::UNDEFINED : std::stof(temp);
+          if (!(line >> temp)) {
+            continue;
+          }
+          varNoCoverage = (temp == "none") ? ProductInfo::UNDEFINED : std::stof(temp);
+          if (!(line >> varScale >> w2Name >> w2Unit >> w2Missing >> w2NoCoverage)) {
+            fLogSevere("Malformed line in HMRG product info file: {}", s);
+            success = false;
+            continue;
+          }
 
           myProductInfos.push_back(ProductInfo(varName, varUnit, varPrefix,
             varMissing, varNoCoverage, varScale, productDir, w2Name, w2Unit, w2Missing, w2NoCoverage));
         }catch (const std::exception& e) {
-          fLogSevere("Error readingHMRG product info file: {}", e.what());
+          fLogSevere("Error reading HMRG product info file: {}", e.what());
           success = false;
         }
       }
@@ -86,6 +88,24 @@ ProductInfoSet::getProductInfo(const std::string& w2Name, const std::string& w2U
   return nullptr;
 }
 
+ProductInfo *
+ProductInfoSet::getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits)
+{
+  ProductInfo * nameOnlyMatch = nullptr;
+
+  for (auto& p : myProductInfos) {
+    if (p.varName == hmrgVarName) {
+      if (!hmrgUnits.empty() && (p.varUnit == hmrgUnits)) {
+        return &p;
+      }
+      if (nameOnlyMatch == nullptr) {
+        nameOnlyMatch = &p;
+      }
+    }
+  }
+  return nameOnlyMatch;
+}
+
 bool
 ProductInfoSet::HmrgToW2Name(const std::string& varName,
   std::string                                 & outW2Name)
@@ -107,19 +127,7 @@ ProductInfoSet::HmrgToW2Name(const std::string& varName,
 
 ProductInfo::ProductInfo()
 {
-  varName.clear();
-  varUnit.clear();
-  varPrefix.clear();
-  varMissing    = UNDEFINED;
-  varNoCoverage = UNDEFINED;
-  varScale      = (int) UNDEFINED;
-
-  productDir.clear();
-
-  w2Name.clear();
-  w2Unit.clear();
-  w2Missing    = UNDEFINED;
-  w2NoCoverage = UNDEFINED;
+  clear();
 }
 
 void
@@ -169,7 +177,7 @@ ProductInfo::clear()
   varPrefix.clear();
   varMissing    = UNDEFINED;
   varNoCoverage = UNDEFINED;
-  varScale      = (int) UNDEFINED;
+  varScale      = static_cast<int>(UNDEFINED);
 
   productDir.clear();
 

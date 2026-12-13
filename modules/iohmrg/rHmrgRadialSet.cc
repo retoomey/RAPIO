@@ -4,6 +4,9 @@
 #include "rRadialSet.h"
 #include "rBinaryIO.h"
 
+#include <cmath>
+#include <limits>
+
 using namespace rapio;
 
 void
@@ -56,43 +59,53 @@ std::shared_ptr<DataType>
 HmrgRadialSet::readRadialSet(StreamBuffer& g, const std::string& radarName)
 {
   // name passed in was used to check type
-  const int headerScale      = g.readInt();                  // 5-8
-  const float radarMSLmeters = g.readScaledInt(headerScale); // 9-12
-  const float radarLatDegs   = g.readFloat();                // 13-16
-  const float radarLonDegs   = g.readFloat();                // 17-20
+  int headerScale = g.readInt(); // 5-8
 
-  #if 0
-  // Time
-  const int year  = IOHmrg::readInt(fp); // 21-24
-  const int month = IOHmrg::readInt(fp); // 25-28
-  const int day   = IOHmrg::readInt(fp); // 29-32
-  const int hour  = IOHmrg::readInt(fp); // 33-36
-  const int min   = IOHmrg::readInt(fp); // 37-40
-  const int sec   = IOHmrg::readInt(fp); // 41-44
-  #endif
+  if (headerScale == 0) {
+    fLogSevere("HMRG RadialSet headerScale is zero, forcing to 100. Is data corrupt?");
+    headerScale = 100;
+  }
+  const float radarMSLmeters = g.readScaledInt(static_cast<float>(headerScale)); // 9-12
+  const float radarLatDegs   = g.readFloat();                                    // 13-16
+  const float radarLonDegs   = g.readFloat();                                    // 17-20
+
   Time dataTime = g.readTime();
 
   // FIXME: We can store in the newer RadialSet API now
-  // const float nyquist = g.readScaledInt(headerScale); // 45-48
-  g.readScaledInt(headerScale); // 45-48
-  const int vcp = g.readInt();  // 49-52
+  g.readScaledInt(static_cast<float>(headerScale)); // 45-48 (nyquist)
+  const int vcp = g.readInt();                      // 49-52
 
-  // const int tiltNumber      = g.readInt();                  // 53-56
-  g.readInt();                                              // 53-56
-  const float elevAngleDegs = g.readScaledInt(headerScale); // 57-60
+  g.readInt();                                                                  // 53-56 (tiltNumber)
+  const float elevAngleDegs = g.readScaledInt(static_cast<float>(headerScale)); // 57-60
 
   const int num_radials = g.readInt(); // 61-64
   const int num_gates   = g.readInt(); // 65-68
 
-  const float firstAzimuthDegs = g.readScaledInt(headerScale);          // 69-72
-  const float azimuthResDegs   = g.readScaledInt(headerScale);          // 73-76
-  const float distanceToFirstGateMeters = g.readScaledInt(headerScale); // 77-80
-  const float gateSpacingMeters         = g.readScaledInt(headerScale); // 81-84
+  if ((num_radials <= 0) || (num_gates <= 0)) {
+    fLogSevere("HMRG RadialSet invalid dimensions: {} radials x {} gates", num_radials, num_gates);
+    return nullptr;
+  }
+
+  const size_t nRadials         = static_cast<size_t>(num_radials);
+  const size_t nGates           = static_cast<size_t>(num_gates);
+  constexpr size_t kMaxElements = IOHmrg::MAX_HMRG_PAYLOAD_BYTES / sizeof(short int);
+
+  if (nRadials > (kMaxElements / nGates)) {
+    fLogSevere("HMRG RadialSet dimensions overflow max payload bound: {} radials x {} gates",
+      num_radials, num_gates);
+    return nullptr;
+  }
+
+  const float firstAzimuthDegs = g.readScaledInt(static_cast<float>(headerScale));          // 69-72
+  const float azimuthResDegs   = g.readScaledInt(static_cast<float>(headerScale));          // 73-76
+  const float distanceToFirstGateMeters = g.readScaledInt(static_cast<float>(headerScale)); // 77-80
+  const float gateSpacingMeters         = g.readScaledInt(static_cast<float>(headerScale)); // 81-84
 
   std::string name = g.readString(20); // 85-104
 
   // Convert HMRG names etc to w2 expected
   std::string orgName = name;
+
   IOHmrg::HmrgToW2Name(name, name);
   fLogInfo("Convert: {} to {}", orgName, name);
 
@@ -109,46 +122,25 @@ HmrgRadialSet::readRadialSet(StreamBuffer& g, const std::string& radarName)
   // The placeholder.. 8 ints
   const std::string placeholder = g.readString(8 * sizeof(int)); // 119-150
 
+  (void) placeholder;
+
   // RAPIO types
-  const float radarMSLkm = radarMSLmeters / 1000.0;
-  LLH center(radarLatDegs, radarLonDegs, radarMSLkm); // FIXME: check height MSL/ASL same as expected, easy to goof this I think
+  const float radarMSLkm = radarMSLmeters / 1000.0f;
+  LLH center(radarLatDegs, radarLonDegs, radarMSLkm);
 
-  #if 0
-  fLogDebug("   Radar Center: {} centered at ({},{})", radarName, radarLatDegs, radarLonDegs);
-  fLogDebug("   Radar height {}", radarMSLmeters);
-  fLogDebug("   Scale is {}", headerScale);
-  // fLogDebug("   Radar Center: {} centered at ({}, {})", radarName, radarLatDegs, radarLonDegs << ")\n");
-  fLogDebug("   Date: {}", dataTime.getString("%Y %m %d %H %M %S"));
-  fLogDebug("   Time: {}", dataTime);
-  fLogDebug("   Nyquist, VCP, tiltNumber, elevAngle:{}, {}, {}, {}", nyquest, vcp, tiltNumber, elevAngleDegs);
-  fLogDebug("   Dimensions: {} radials, {} gates", num_radials, num_gates);
-  fLogDebug("   FirstAzDegs, AzRes, distFirstGate, gateSpacing: {}, {}, {}, {}",
-    firstAzimuthDegs, azimuthResDegs, distanceToFirstGateMeters, gateSpacingMeters);
-  fLogDebug("   Name and units: '{}' and '{}'", name, units);
-  fLogDebug("   Data scale and missing value: {} and {}", dataScale, dataMissingValue);
-  #endif // if 0
+  // Order is radial major, all gates for a single radial/ray first.
+  const size_t count = nRadials * nGates;
+  std::vector<short int> rawBuffer(count);
 
-  // Read the data right?  Buffer the short ints we'll have to unscale them into the netcdf
-  // We'll handle endian swapping in the convert loop.  So these shorts 'could' be flipped if
-  // we're on a big endian machine
-  // Order is radial major, all gates for a single radial/ray first.  That's great since
-  // that's our RAPIO/W2 order.
-  const int count = num_radials * num_gates;
-  std::vector<short int> rawBuffer;
-
-  rawBuffer.resize(count);
-  g.readVector(&rawBuffer[0], count * sizeof(short int));
+  g.readVector(rawBuffer.data(), count * sizeof(short int));
 
   auto radialSetSP = RadialSet::Create(name, units, center, dataTime, elevAngleDegs, distanceToFirstGateMeters,
-      gateSpacingMeters, num_radials, num_gates);
+      gateSpacingMeters, nRadials, nGates);
   RadialSet& radialSet = *radialSetSP;
 
   radialSet.setUnits(units);
-  radialSet.setDataAttributeValue("radarName", radarName, "dimensionless"); // FIXME: API setRadarName
-  std::stringstream vcpss;
-
-  vcpss << vcp;
-  radialSet.setDataAttributeValue("vcp", vcpss.str(), "dimensionless"); // FIXME: API setVCP
+  radialSet.setDataAttributeValue("radarName", radarName, "dimensionless");
+  radialSet.setVCP(vcp);
 
   radialSet.setReadFactory("netcdf"); // Default would call us to write
 
@@ -156,42 +148,33 @@ HmrgRadialSet::readRadialSet(StreamBuffer& g, const std::string& radarName)
   auto& azimuths   = azimuthsA->ref();
   auto beamwidthsA = radialSet.getFloat1D(RadialSet::BeamWidth);
   auto& beamwidths = beamwidthsA->ref();
-  // auto gatewidthsA = radialSet.getFloat1D(RadialSet::GateWidth);
-  // auto& gatewidths = gatewidthsA->ref();
 
   auto array = radialSet.getFloat2D(Constants::PrimaryDataName);
   auto& data = array->ref();
 
-  // size_t countm = 0;
   size_t rawBufferIndex = 0;
 
-  // Think using the missing scaled up will help prevent float drift here
-  // and avoid some divisions in loop
-  const int dataMissing     = dataMissingValue * dataScale;
-  const int dataUnavailable = -9990; // FIXME: table lookup * dataScale;
+  // Guard 64-bit multiplication before narrowing so corrupt dataMissingValue*dataScale cannot UB-overflow signed int
+  const long long scaledMissingLL =
+    static_cast<long long>(dataMissingValue) * static_cast<long long>(dataScale);
+  const int dataMissing =
+    ((scaledMissingLL >= std::numeric_limits<short int>::min()) &&
+    (scaledMissingLL <= std::numeric_limits<short int>::max())) ?
+    static_cast<int>(scaledMissingLL) :
+    std::numeric_limits<int>::min();
+  const int dataUnavailable = IOHmrg::resolveScaledNoCoverage(orgName, units, dataScale);
+  const float bwVal         = (azimuthResDegs > 0.0f) ? azimuthResDegs : 1.0f;
 
-  for (int i = 0; i < num_radials; ++i) {
-    // float start_az = i; // Each degree
-
-    // We could add each time but that might accumulate drift error
-    // Adding would be faster.  Does it matter?
-    azimuths[i]   = std::fmod(firstAzimuthDegs + (i * azimuthResDegs), 360);
-    beamwidths[i] = 1; // Correct?
-    // gatewidths[i] = gateSpacingMeters;
-    for (int j = 0; j < num_gates; ++j) {
-      // auto old = rawBuffer[rawBufferIndex];
+  for (size_t i = 0; i < nRadials; ++i) {
+    float az = std::fmod(firstAzimuthDegs + (static_cast<float>(i) * azimuthResDegs), 360.0f);
+    if (az < 0.0f) { az += 360.0f; }
+    azimuths[i]   = az;
+    beamwidths[i] = bwVal;
+    for (size_t j = 0; j < nGates; ++j) {
       data[i][j] = IOHmrg::fromHmrgValue(rawBuffer[rawBufferIndex++], dataUnavailable, dataMissing,
-          dataScale);
-      #if 0
-      if (i == 0) {
-        if (j < 20) {
-          std::cout << old << " --> " << data[i][j] << "\n";
-        }
-      }
-      #endif
+          static_cast<float>(dataScale));
     }
   }
-  // fLogInfo("    Found {} missing values", countm);
 
   return radialSetSP;
 } // IOHmrg::readRadialSet
@@ -199,23 +182,24 @@ HmrgRadialSet::readRadialSet(StreamBuffer& g, const std::string& radarName)
 bool
 HmrgRadialSet::writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radialsetp)
 {
-  // bool success    = false;
+  if (radialsetp == nullptr) {
+    return false;
+  }
   auto& radialset = *radialsetp;
 
   // ------------------------------------------------------------------
   // Lookup table information to get scaling, etc.
   // and convert W2 to MRMS binary fields
-  // This pulls from the table, but in theory we 'should' make this in
-  // out parameter map to allow writers to manually override.
-  // FIXME: become a function probably. Shared with radial set
   std::string units    = radialset.getUnits();
   std::string typeName = radialset.getTypeName();
   std::string name     = typeName; // name used
 
   // Defaults if missing in table
-  int dataMissingValue = -99;
-  int dataNCValue      = -999;
-  int dataScale        = 10; // radial default
+  int dataMissingValue         = -99;
+  int dataNCValue              = -999;
+  int dataScale                = 10; // radial default
+  SentinelDouble w2Missing     = Constants::MissingData;
+  SentinelDouble w2Unavailable = Constants::DataUnavailable;
 
   ProductInfo * pi = IOHmrg::getProductInfo(typeName, units);
 
@@ -223,55 +207,72 @@ HmrgRadialSet::writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radial
     fLogInfo("(Found) MRMS binary product info for {}/{}", typeName, units);
     name  = pi->varName;
     units = pi->varUnit;
-    dataMissingValue = pi->varMissing;
-    dataNCValue      = pi->varNoCoverage;
-    dataScale        = pi->varScale;
+    if ((pi->varScale != 0) && (pi->varScale != static_cast<int>(ProductInfo::UNDEFINED))) {
+      dataScale = pi->varScale;
+    }
+    if (pi->varMissing != ProductInfo::UNDEFINED) {
+      dataMissingValue = static_cast<int>(std::lround(pi->varMissing));
+    }
+    if (pi->varNoCoverage != ProductInfo::UNDEFINED) {
+      dataNCValue = static_cast<int>(std::lround(pi->varNoCoverage));
+    } else {
+      dataNCValue = dataMissingValue;
+    }
+    if (pi->w2Missing != ProductInfo::UNDEFINED) {
+      w2Missing = SentinelDouble(static_cast<int>(std::lround(pi->w2Missing)), 0.00001);
+    }
+    if (pi->w2NoCoverage != ProductInfo::UNDEFINED) {
+      w2Unavailable = SentinelDouble(static_cast<int>(std::lround(pi->w2NoCoverage)), 0.00001);
+    }
   } else {
     fLogInfo("No mrms binary product info for {}, using defaults", typeName);
   }
   // End field conversion
   // ------------------------------------------------------------------
 
-  // HMRG radial sets have to have a starting azimuth and a delta that works for
-  // all azimuths
-  const auto num_radials = radialset.getNumRadials();
-  const auto num_gates   = radialset.getNumGates();
+  const size_t num_radials = radialset.getNumRadials();
+  const size_t num_gates   = radialset.getNumGates();
+
+  if ((num_radials == 0) || (num_gates == 0) ||
+    (num_radials > static_cast<size_t>(std::numeric_limits<int>::max())) ||
+    (num_gates > static_cast<size_t>(std::numeric_limits<int>::max())))
+  {
+    fLogSevere("HMRG writer: invalid RadialSet dimensions ({} x {})", num_radials, num_gates);
+    return false;
+  }
+
   auto& azimuth = radialset.getFloat1DRef(RadialSet::Azimuth);
 
-  // for (size_t i = 0; i < num_radials; ++i) {
-  //   std::cout << azimuth[i] << ",";
-  // }
-
   // ----------------------------------------------------------------------------
-  // Check all angles between radials are the same (FIXME: function)
-  //
-  // HMRG requires starting azimuth angle and a single delta addition for each,
-  // so if our RadialSet violates this, we can't write it. Scan and check
-  int oldDeltaDeg        = 0;
-  float firstAzimuthDegs = 0;
+  // Check all angles between radials are the same (comparing in hundredths of a degree to match headerScale=100)
+  int oldDeltaScaled     = 0;
+  float firstAzimuthDegs = 0.0f;
 
   for (size_t i = 0; i < num_radials; ++i) {
-    auto curAzimuth = std::fmod(azimuth[i], 360);
+    float curAzimuth = std::fmod(azimuth[i], 360.0f);
+    if (curAzimuth < 0.0f) { curAzimuth += 360.0f; }
     if (i == 0) { firstAzimuthDegs = curAzimuth; continue; }
-    auto prevAzimuth = std::fmod(azimuth[i - 1], 360);
-    int newDeltaDeg  = curAzimuth - prevAzimuth;
-    if (newDeltaDeg < 0) { newDeltaDeg += 360; }
-    if (i == 1) { oldDeltaDeg = newDeltaDeg; continue; }
+    float prevAzimuth = std::fmod(azimuth[i - 1], 360.0f);
+    if (prevAzimuth < 0.0f) { prevAzimuth += 360.0f; }
+    float diffDeg = curAzimuth - prevAzimuth;
+    if (diffDeg < 0.0f) { diffDeg += 360.0f; }
+    const int newDeltaScaled = static_cast<int>(std::lround(diffDeg * 100.0f));
+    if (i == 1) { oldDeltaScaled = newDeltaScaled; continue; }
 
-    // Check azimuth spacing is uniform for entire RadialSet
-    if (newDeltaDeg != oldDeltaDeg) {
-      fLogSevere("RadialSet azimuth  {} and {}", curAzimuth, prevAzimuth);
-      fLogSevere("RadialSet azimuth degree gap is not uniform: {} != {}, we can't write this",
-        newDeltaDeg, oldDeltaDeg);
+    // Allow +/- 0.02 deg jitter before rejecting as non-uniform
+    if (std::abs(newDeltaScaled - oldDeltaScaled) > 2) {
+      fLogSevere("RadialSet azimuth {} and {}", curAzimuth, prevAzimuth);
+      fLogSevere("RadialSet azimuth degree gap is not uniform: {:.2f} != {:.2f}, we can't write this",
+        newDeltaScaled / 100.0f, oldDeltaScaled / 100.0f);
       return false;
     }
   }
-  const float azimuthResDegs = oldDeltaDeg;
+  const float azimuthResDegs = (num_radials > 1) ? (static_cast<float>(oldDeltaScaled) / 100.0f) : 1.0f;
 
   // ----------------------------------------------------------------------------
-  // Check all gatewidths are the same (FIXME: function)
+  // Check all gatewidths are the same
   auto& gatewidth = radialset.getFloat1DRef(RadialSet::GateWidth);
-  float gateW     = 0;
+  float gateW     = 0.0f;
 
   for (size_t i = 0; i < num_radials; ++i) {
     if (i == 0) { gateW = gatewidth[i]; continue; }
@@ -284,10 +285,9 @@ HmrgRadialSet::writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radial
   // ----------------------------------------------------------------------------
   const float gateSpacingMeters = gateW;
 
-  // FIXME: From the data, etc.
   const int headerScale = 100;
 
-  // Get radar name or set to none if missing
+  // Get radar name or set to NONE if missing
   std::string radarName = radialset.getRadarName();
 
   if (radarName.empty()) {
@@ -299,47 +299,46 @@ HmrgRadialSet::writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radial
   g.writeInt(headerScale);
 
   auto loc = radialset.getLocation();
-  auto radarMSLmeters = loc.getHeightKM() * 1000;
+  const float radarMSLmeters = loc.getHeightKM() * 1000.0f;
 
   fLogDebug("  write: radarMSLmeters = {}", radarMSLmeters);
   fLogDebug("  write: loc.getHeightKM() = {}", loc.getHeightKM());
-  auto radarLatDegs = loc.getLatitudeDeg();
-  auto radarLonDegs = loc.getLongitudeDeg();
+  const float radarLatDegs = static_cast<float>(loc.getLatitudeDeg());
+  const float radarLonDegs = static_cast<float>(loc.getLongitudeDeg());
 
-  g.writeScaledInt(radarMSLmeters, headerScale); // 9-12
-  g.writeFloat(radarLatDegs);                    // 13-16
-  g.writeFloat(radarLonDegs);                    // 17-20
+  g.writeScaledInt(radarMSLmeters, static_cast<float>(headerScale)); // 9-12
+  g.writeFloat(radarLatDegs);                                        // 13-16
+  g.writeFloat(radarLonDegs);                                        // 17-20
 
   // Time
   g.writeTime(radialset.getTime());
 
-  const float nyquest = 10;
+  const float nyquist = radialset.getGlobalNyquistVelocity() > 0.0f ?
+    radialset.getGlobalNyquistVelocity() : 10.0f;
 
-  g.writeScaledInt(nyquest, headerScale); // 45-48  // FIXME: Volume number?
+  g.writeScaledInt(nyquist, static_cast<float>(headerScale)); // 45-48
 
   g.writeInt(radialset.getVCP()); // 49-52
 
-  const int tiltNumber = 1; // FIXME: we could have an optional tiltNumber stored
+  const int tiltNumber = 1;
 
   g.writeInt(tiltNumber); // 53-56
 
   const float elevAngleDegs = radialset.getElevationDegs();
 
-  g.writeScaledInt(elevAngleDegs, headerScale); // 57-60
+  g.writeScaledInt(elevAngleDegs, static_cast<float>(headerScale)); // 57-60
 
   // Get data
   auto& data = radialset.getFloat2DRef();
 
-  g.writeInt(num_radials);                         // 61-64
-  g.writeInt(num_gates);                           // 65-68
-  g.writeScaledInt(firstAzimuthDegs, headerScale); // 69-72
-  g.writeScaledInt(azimuthResDegs, headerScale);   // 73-76
-  const float distanceToFirstGateMeters = radialset.getDistanceToFirstGateM();
+  g.writeInt(static_cast<int>(num_radials));                           // 61-64
+  g.writeInt(static_cast<int>(num_gates));                             // 65-68
+  g.writeScaledInt(firstAzimuthDegs, static_cast<float>(headerScale)); // 69-72
+  g.writeScaledInt(azimuthResDegs, static_cast<float>(headerScale));   // 73-76
+  const float distanceToFirstGateMeters = static_cast<float>(radialset.getDistanceToFirstGateM());
 
-  g.writeScaledInt(distanceToFirstGateMeters, headerScale); // 77-80
-
-  // const float gateSpacingMeters =  10.0;
-  g.writeScaledInt(gateSpacingMeters, headerScale); // 81-84
+  g.writeScaledInt(distanceToFirstGateMeters, static_cast<float>(headerScale)); // 77-80
+  g.writeScaledInt(gateSpacingMeters, static_cast<float>(headerScale));         // 81-84
 
   g.writeString(name, 20); // 85-104
 
@@ -347,31 +346,47 @@ HmrgRadialSet::writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radial
 
   g.writeInt(dataScale);
 
-  const int dataMissing     = dataMissingValue * dataScale; // prescaled for speed
-  const int dataUnavailable = dataNCValue * dataScale;      // prescaled for speed
+  // Header stores UNSCALED missing value (matching HmrgLatLonGrids and both HMRG readers)
+  g.writeInt(dataMissingValue);
 
-  g.writeInt(dataMissing); // FIXME: missing or scaled?
+  const long long scaledMissingLL =
+    static_cast<long long>(dataMissingValue) * static_cast<long long>(dataScale);
+  const long long scaledNCLL =
+    static_cast<long long>(dataNCValue) * static_cast<long long>(dataScale);
+  const int dataMissing = static_cast<int>(std::clamp<long long>(
+      scaledMissingLL,
+      std::numeric_limits<short int>::min(),
+      std::numeric_limits<short int>::max()));
+  const int dataUnavailable = static_cast<int>(std::clamp<long long>(
+      scaledNCLL,
+      std::numeric_limits<short int>::min(),
+      std::numeric_limits<short int>::max()));
 
   // The placeholder.. 8 ints
-  // int fill = 0;
-
   for (size_t i = 0; i < 8; i++) {
     g.writeInt(0);
   }
 
-  const int count = num_radials * num_gates;
-  std::vector<short int> rawBuffer;
-
-  rawBuffer.resize(count);
+  const size_t totalItems         = num_radials * num_gates;
+  constexpr size_t kMaxChunkItems = 524288;
+  const size_t bufCap = std::min(totalItems, kMaxChunkItems);
+  std::vector<short int> rawBuffer(bufCap);
 
   size_t at = 0;
 
   for (size_t i = 0; i < num_radials; ++i) {
     for (size_t j = 0; j < num_gates; ++j) {
-      rawBuffer[at++] = IOHmrg::toHmrgValue(data[i][j], dataUnavailable, dataMissing, dataScale);
+      rawBuffer[at] = IOHmrg::toHmrgValue(data[i][j], dataUnavailable, dataMissing,
+          static_cast<float>(dataScale), w2Missing, w2Unavailable);
+      if (++at >= bufCap) {
+        g.writeVector(rawBuffer.data(), bufCap * sizeof(short int));
+        at = 0;
+      }
     }
   }
-  g.writeVector(rawBuffer.data(), count * sizeof(short int));
+  if (at != 0) {
+    g.writeVector(rawBuffer.data(), at * sizeof(short int));
+  }
 
   return true;
 } // HmrgRadialSet::writeRadialSet

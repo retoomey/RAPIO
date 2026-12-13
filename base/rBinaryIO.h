@@ -3,6 +3,10 @@
 #include <rProcessTimer.h>
 #include <rError.h>
 #include <zlib.h>
+#include <limits>
+#include <stdexcept>
+
+#include <sys/stat.h>
 
 // Most of these currently are meant to be called externally...
 #pragma GCC diagnostic push
@@ -160,27 +164,29 @@ public:
   explicit MemoryStreamBuffer(std::vector<char>&& data)
     : myData(std::move(data)), myMarker(0){ }
 
-  /** Create an empry MemoryStreamBuffer, typically for
+  /** Create an empty MemoryStreamBuffer, typically for
    * writing/appending to */
   explicit MemoryStreamBuffer() : myMarker(0){ }
 
-  /** Check overflow of memory buffer during read operations */
+  /** Check overflow of memory buffer during read operations (overflow-safe) */
   inline void
   ensureAvailable(size_t bytes) const
   {
-    if (myMarker + bytes > myData.size()) {
+    if ((myMarker > myData.size()) || (bytes > (myData.size() - myMarker))) {
       throw std::out_of_range("Not enough space in memory buffer");
     }
   }
 
-  /** Increase memory buffer during write operations */
+  /** Increase memory buffer during write operations (overflow-safe) */
   inline void
   makeSpace(size_t size)
   {
-    // Calculate the required new size (current marker + bytes to write)
+    if (size > (std::numeric_limits<size_t>::max() - myMarker)) {
+      throw std::length_error("MemoryStreamBuffer size overflow");
+    }
     size_t requiredSize = myMarker + size;
 
-    // If the required size exceeds the current capacity, resize the vector
+    // If the required size exceeds the current size, resize the vector
     if (requiredSize > myData.size()) {
       myData.resize(requiredSize);
     }
@@ -264,7 +270,7 @@ public:
   std::vector<char> * getData(){ return &myData; }
 
 private:
-  /** Reference to buffer passed in by caller */
+  /** Buffer owned by this stream */
   std::vector<char> myData;
 
   /** Location in the vector we're at */
@@ -467,14 +473,47 @@ private:
 class BinaryIO {
 public:
 
+  /** Helper: remaining bytes in a seekable FILE*, or -1 if unseekable (pipe/socket) */
+  static long
+  remainingFileBytes(FILE * fp)
+  {
+    if (fp == nullptr) {
+      return -1;
+    }
+    const long cur = ftell(fp);
+
+    if (cur < 0) {
+      return -1;
+    }
+    const int fd = ::fileno(fp);
+
+    if (fd < 0) {
+      return -1;
+    }
+    struct stat st;
+
+    if ((::fstat(fd, &st) != 0) || !S_ISREG(st.st_mode)) {
+      return -1;
+    }
+    if (st.st_size < cur) {
+      return -1;
+    }
+    return static_cast<long>(st.st_size - cur);
+  }
+
   /** Z compress a single vector column.  This is actually pretty
    * efficient since all items in the column share a number domain */
   template <typename T> static bool
   compressZLIB(
-    std::vector<T>            & input, // Input vector of stuff to compress
+    const std::vector<T>      & input, // Input vector of stuff to compress
     std::vector<unsigned char>& out_data)
   {
-    size_t in_data_size = input.size() * sizeof(T);
+    if (!input.empty() && (input.size() > (std::numeric_limits<size_t>::max() / sizeof(T)))) {
+      return false;
+    }
+    size_t remaining_in = input.size() * sizeof(T);
+    const unsigned char * next_in_ptr =
+      input.empty() ? nullptr : reinterpret_cast<const unsigned char *>(input.data());
 
     std::vector<unsigned char> buffer;
 
@@ -483,8 +522,8 @@ public:
 
     z_stream strm = { };
 
-    strm.next_in   = input.empty() ? nullptr : reinterpret_cast<unsigned char *>(input.data());
-    strm.avail_in  = in_data_size;
+    strm.next_in   = nullptr;
+    strm.avail_in  = 0;
     strm.next_out  = temp_buffer;
     strm.avail_out = BUFSIZE;
 
@@ -492,10 +531,20 @@ public:
       return false;
     }
 
-    while (strm.avail_in != 0) {
+    constexpr size_t MAX_ZLIB_CHUNK = static_cast<size_t>(std::numeric_limits<uInt>::max());
+
+    // Feed input in <= 4 GiB uInt-safe chunks so avail_in never truncates
+    while ((remaining_in > 0) || (strm.avail_in > 0)) {
+      if ((strm.avail_in == 0) && (remaining_in > 0)) {
+        const size_t chunk = (remaining_in > MAX_ZLIB_CHUNK) ? MAX_ZLIB_CHUNK : remaining_in;
+        strm.next_in  = const_cast<Bytef *>(next_in_ptr);
+        strm.avail_in = static_cast<uInt>(chunk);
+        next_in_ptr  += chunk;
+        remaining_in -= chunk;
+      }
+
       int res = deflate(&strm, Z_NO_FLUSH);
 
-      // assert(res == Z_OK);
       if (res != Z_OK) {
         deflateEnd(&strm);
         return false;
@@ -519,7 +568,6 @@ public:
       deflate_res = deflate(&strm, Z_FINISH);
     }
 
-    // assert(deflate_res == Z_STREAM_END);
     if (deflate_res != Z_STREAM_END) {
       deflateEnd(&strm);
       return false;
@@ -536,41 +584,71 @@ public:
    */
   template <typename T> static bool
   uncompressZLIB(
-    std::vector<unsigned char>& input,
-    std::vector<T>            & out_data,
-    size_t                    knownEndSize) // Hope you stored this it's the
-                                            // T.size() not bytes
+    const std::vector<unsigned char>& input,
+    std::vector<T>                  & out_data,
+    size_t                          knownEndSize) // T.size(), not bytes
   {
+    if (knownEndSize == 0) {
+      out_data.clear();
+      return input.empty();
+    }
+    if (input.empty()) {
+      fLogSevere("ZLIB ERROR: empty compressed buffer for non-zero output size {}", knownEndSize);
+      out_data.clear();
+      return false;
+    }
+    if ((input.size() > std::numeric_limits<uLong>::max()) ||
+      (knownEndSize > (std::numeric_limits<uLongf>::max() / sizeof(T))))
+    {
+      fLogSevere("ZLIB ERROR: buffer byte size overflows uLongf ({} elements)", knownEndSize);
+      out_data.clear();
+      return false;
+    }
+
     out_data.resize(knownEndSize);
-    uLongf is = input.size() * sizeof(unsigned char);
-    uLongf os = knownEndSize * sizeof(T);
+    const uLong is      = static_cast<uLong>(input.size() * sizeof(unsigned char));
+    const uLongf expect = static_cast<uLongf>(knownEndSize * sizeof(T));
+    uLongf os = expect;
     int error =
-      uncompress((unsigned char *) &out_data[0],
+      uncompress(reinterpret_cast<unsigned char *>(out_data.data()),
         &os,
-        (unsigned char *) (&input[0]),
+        input.data(),
         is);
 
     if (error != Z_OK) {
       fLogSevere("ZLIB ERROR:{}", error);
+      out_data.clear();
+      return false;
     }
-    return (error == Z_OK);
-  }
+    if (os != expect) {
+      fLogSevere("ZLIB ERROR: uncompressed size mismatch (got {} bytes, expected {})", os, expect);
+      out_data.clear();
+      return false;
+    }
+    return true;
+  } // uncompressZLIB
 
   /** Write a generic object with a fixed size  */
-  template <typename T> static void
+  template <typename T> static bool
   write_type(const T& s, FILE * fp)
   {
-    fwrite(&s, sizeof(T), 1, fp);
+    if (fp == nullptr) {
+      return false;
+    }
+    return (fwrite(&s, sizeof(T), 1, fp) == 1);
   }
 
   /** Write a vector.  Make sure it matches the read vector */
   template <class T>
-  static void
+  static bool
   write_vector(const std::string& label,
-    std::vector<T>              & vec,
+    const std::vector<T>        & vec,
     FILE *                      fp,
     int                         mode = 1 /* ZLIB default */)
   {
+    if (fp == nullptr) {
+      return false;
+    }
     const size_t len = vec.size();
 
     // Don't try compression with zero length vectors...
@@ -591,27 +669,23 @@ public:
         const size_t cBYTESize = csize * sizeof(unsigned char);
         const size_t vBYTESize = len * sizeof(T);
 
-        if (cBYTESize < vBYTESize) {
+        if ((csize > 0) && (cBYTESize < vBYTESize)) {
           // ------------------------------------------------------------
           // ZLIB -------------------------------------------------------
 
-          /** Store the mode of storage. Don't move out, we change this mode on
-           * failure */
-          fwrite(&mode, sizeof(mode), 1, fp);
-
-          /** Store the full length of the vector (units of T) */
-          fwrite(&len, sizeof(len), 1, fp);
-
-          /** Store the compressed length of the vector (units of unsigned char)
-           */
-          fwrite(&csize, sizeof(csize), 1, fp);
-
-          /** Store the compressed vector */
-          fwrite(&(compressed[0]), sizeof(compressed[0]), csize, fp);
+          /** Store the mode, full length (units of T), compressed length (bytes), and payload */
+          if ((fwrite(&mode, sizeof(mode), 1, fp) != 1) ||
+            (fwrite(&len, sizeof(len), 1, fp) != 1) ||
+            (fwrite(&csize, sizeof(csize), 1, fp) != 1) ||
+            (fwrite(compressed.data(), sizeof(unsigned char), csize, fp) != csize))
+          {
+            fLogSevere("BinaryIO::write_vector I/O error writing compressed '{}'", label);
+            return false;
+          }
 
           // Print out the saving percentage for now...
           const float percent =
-            ((float) (vBYTESize - cBYTESize) / (float) (vBYTESize)) * 100.0;
+            ((float) (vBYTESize - cBYTESize) / (float) (vBYTESize)) * 100.0f;
           fLogDebug("ZLIB SAVED: {} size percent {}% {} --> {}",
             label, percent, vBYTESize, cBYTESize);
         } else {
@@ -633,52 +707,93 @@ public:
       // ------------------------------------------------------------
       // Normal -----------------------------------------------------
 
-      /** Store the mode of storage. */
-      fwrite(&mode, sizeof(mode), 1, fp);
+      if ((fwrite(&mode, sizeof(mode), 1, fp) != 1) ||
+        (fwrite(&len, sizeof(len), 1, fp) != 1))
+      {
+        fLogSevere("BinaryIO::write_vector I/O error writing header for '{}'", label);
+        return false;
+      }
 
-      /** Store the full length of the vector */
-      fwrite(&len, sizeof(len), 1, fp);
-
-      /** Store the vector */
-      fwrite(&(vec[0]), sizeof(vec[0]), len, fp);
+      if ((len > 0) && (fwrite(vec.data(), sizeof(T), len, fp) != len)) {
+        fLogSevere("BinaryIO::write_vector I/O error writing payload for '{}'", label);
+        return false;
+      }
 
       // ------------------------------------------------------------
     }
+    return true;
   } // write_vector
 
-  /** Read a vector */
+  /** Read a vector (default maxBytes cap = 2 GiB per vector column to prevent OOM on corrupt headers) */
   template <class T>
-  static void
-  read_vector(std::vector<T>& vec, FILE * fp)
+  static bool
+  read_vector(std::vector<T>& vec,
+    FILE *                  fp,
+    size_t                  maxBytes = (size_t(2) << 30))
   {
+    vec.clear();
+    if (fp == nullptr) {
+      fLogSevere("BinaryIO::read_vector called with null FILE*");
+      return false;
+    }
+
     /** Read the storage mode */
-    int mode;
+    int mode = -1;
 
-    fread(&mode, sizeof(mode), 1, fp);
-
-    // fLogSevere("Compression mode is {}", mode);
+    if (fread(&mode, sizeof(mode), 1, fp) != 1) {
+      fLogSevere("BinaryIO::read_vector failed to read storage mode (EOF or I/O error).");
+      return false;
+    }
 
     /** Read the full length of the vector */
-    size_t len;
+    size_t len = 0;
 
-    fread(&len, sizeof(len), 1, fp);
+    if (fread(&len, sizeof(len), 1, fp) != 1) {
+      fLogSevere("BinaryIO::read_vector failed to read vector length (EOF or I/O error).");
+      return false;
+    }
 
-    // fLogSevere("Length of vector is {} units ({} bytes)", len, len*sizeof(T));
+    // Guard against size_t multiplication overflow and absurd allocation requests
+    if (len > (maxBytes / sizeof(T))) {
+      fLogSevere("BinaryIO::read_vector length {} ({} bytes/elem) exceeds max allowed {} bytes.",
+        len, sizeof(T), maxBytes);
+      return false;
+    }
+
+    const long remBytes = remainingFileBytes(fp);
 
     if (mode == 1) { // ZLIB
       // ------------------------------------------------------------
       // ZLIB -------------------------------------------------------
 
       /** Read the compressed length of the vector */
-      size_t csize;
-      fread(&csize, sizeof(csize), 1, fp);
+      size_t csize = 0;
+      if (fread(&csize, sizeof(csize), 1, fp) != 1) {
+        fLogSevere("BinaryIO::read_vector failed to read compressed size (EOF or I/O error).");
+        return false;
+      }
 
-      // fLogSevere("Length of COMPRESSED vector is ({} bytes)", csize);
+      if ((csize == 0) || (csize > maxBytes)) {
+        fLogSevere("BinaryIO::read_vector invalid compressed size: {} bytes.", csize);
+        return false;
+      }
+
+      // If fp is a regular seekable file, ensure csize bytes actually exist after the csize field
+      if ((remBytes >= 0) &&
+        ((static_cast<size_t>(remBytes) < sizeof(csize)) ||
+        (csize > (static_cast<size_t>(remBytes) - sizeof(csize)))))
+      {
+        fLogSevere("BinaryIO::read_vector truncated file: need {} compressed bytes, only {} remain.",
+          csize, (static_cast<size_t>(remBytes) >= sizeof(csize)) ? (remBytes - long(sizeof(csize))) : 0L);
+        return false;
+      }
 
       /** Read the compressed vector */
-      std::vector<unsigned char> compressed;
-      compressed.resize(csize);
-      fread(&(compressed[0]), sizeof(compressed[0]), csize, fp);
+      std::vector<unsigned char> compressed(csize);
+      if (fread(compressed.data(), sizeof(unsigned char), csize, fp) != csize) {
+        fLogSevere("BinaryIO::read_vector short read on compressed payload ({} bytes).", csize);
+        return false;
+      }
 
       /** ZLIB uncompress */
       rapio::ProcessTimer timer("ZLIB UNCOMPRESSION took:");
@@ -686,115 +801,89 @@ public:
       if (!uncompressZLIB<T>(compressed, vec, len)) {
         fLogSevere("ZLIB uncompress failure. Different .raw format file?");
         vec.clear();
+        return false;
       }
+      return true;
 
       // -----------------------------------------------------------
     } else if (mode == 0) { // Normal
+      if (len == 0) {
+        return true;
+      }
+      const size_t neededBytes = len * sizeof(T);
+      if ((remBytes >= 0) && (neededBytes > static_cast<size_t>(remBytes))) {
+        fLogSevere("BinaryIO::read_vector truncated file: need {} bytes, only {} remain.",
+          neededBytes, remBytes);
+        return false;
+      }
+
       vec.resize(len);
-      fread(&(vec[0]), sizeof(vec[0]), len, fp);
+      if (fread(vec.data(), sizeof(T), len, fp) != len) {
+        fLogSevere("BinaryIO::read_vector short read on uncompressed payload ({} elements).", len);
+        vec.clear();
+        return false;
+      }
+      return true;
     } else {
       fLogSevere("Storage mode unrecognized: {}, can't handle data file.", mode);
-      fLogSevere("This file is too probably too new or corrupted, you probably need to update your build.");
+      fLogSevere("This file is probably too new or corrupted, you probably need to update your build.");
       vec.clear(); // Return nothing...
+      return false;
     }
   } // read_vector
 
   /** Write a string (not bothering to compress it) */
-  static void
+  static bool
   write_string16(const std::string& s, FILE * fp);
 
   /** Write a string with max size of 255 (8 bits for length)*/
-  static void
+  static bool
   write_string8(const std::string& s, FILE * fp);
 
   /** private read string code */
-  static void inline
+  static inline bool
   rawReadString(std::string& s, size_t len, FILE * fp)
   {
+    if (fp == nullptr) {
+      s.clear();
+      return false;
+    }
+    if (len == 0) {
+      s.clear();
+      return true;
+    }
     s.resize(len); // allocate the final size up front
     size_t nread = fread(&s[0], 1, len, fp);
 
     if (nread != len) {
-      // handle error if needed
       s.resize(nread);
+      return false;
     }
+    return true;
   }
 
   /** Read a string with a two byte length, default maxlen of 10000 */
-  static void
+  static bool
   read_string16(std::string& s, FILE * fp, size_t maxlen = 10000);
 
-  /** Write a string with max size of 255 (8 bits for length)*/
-  static void
+  /** Read a string with max size of 255 (8 bits for length)*/
+  static bool
   read_string8(std::string& s, FILE * fp);
 
   /** Read a generic type with a fixed size (this doesn't work for dynamic sized
    * things
    * like strings or vectors of objects (it will write the address) */
-  template <typename T> static void
+  template <typename T> static bool
   read_type(T& s, FILE * fp)
   {
     static_assert(std::is_trivial<T>::value && std::is_standard_layout<T>::value,
       "read_type only works for POD types");
 
-    fread(&s, sizeof(T), 1, fp);
+    if (fp == nullptr) {
+      return false;
+    }
+    return (fread(&s, sizeof(T), 1, fp) == 1);
   }
-
-  /*
-   * // Toomey: Simple run-length encoding of data values. There's a lot of
-   *    repeating patterns in these
-   * // values especially the X and Y vectors that we can compress efficiently.
-   * // Mine was only better with X/Y than ZLIB, others it beat me pretty easy,
-   *    lol.  Still maybe
-   * // I'll find a use for this code someday so I'll keep it...
-   * template <typename K, typename T> void compressRLE(
-   *     const std::vector<T>& input,  //Input array of a type
-   *     std::vector<T>& output, //Output array of that type
-   *     std::vector<K>& counts) //The runlength index values (must be countable)
-   * {
-   *    const size_t s = input.size();
-   *    K count = 0;
-   *    T lastValue = 0;
-   *
-   *    for(size_t i=0; i<s; i++){ // Go through all the data...
-   *      const T value = input[i];
-   *
-   *      // There's no old data to write..skip to next
-   *      if (i == 0){ count++; lastValue = value; continue; }
-   *
-   *      // Did the value change?
-   *      if (value != lastValue){
-   *        // Push back the previous run
-   *        counts.push_back(count);
-   *        output.push_back(lastValue);
-   *        // New run of count one...
-   *        count = 1; lastValue = value;
-   *      }else{
-   *        // it's the same, add to count.
-   *        count++;
-   *      }
-   *      if (i == s-1){ // On last one, push back what we have...
-   *        counts.push_back(count);
-   *        output.push_back(lastValue);
-   *      }
-   *    }
-   * }
-   *
-   * template <typename K, typename T> void uncompress(
-   *    const std::vector<T>& input,  // Input array of a type
-   *    std::vector<T>& output, // Output array of that type
-   *    std::vector<K>& counts) // The runlength index values (must be countable)
-   * {
-   *   const size_t s = input.size();
-   *   for(size_t i=0; i< s; i++){
-   *      const K count = counts[i];
-   *      const T value = input[i];
-   *      for(size_t j=0; j<count; j++){
-   *        output.push_back(value);
-   *      }
-   *   }
-   * }
-   */
 };
 }
 #pragma GCC diagnostic pop

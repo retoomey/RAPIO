@@ -13,6 +13,10 @@
 #include "rLatLonHeightGrid.h"
 #include "rBinaryIO.h"
 
+#include <cmath>
+#include <cstdint>
+#include <limits>
+
 using namespace rapio;
 
 ProductInfoSet IOHmrg::theProductInfos;
@@ -59,6 +63,39 @@ IOHmrg::getProductInfo(const std::string& varName, const std::string& units)
   return theProductInfos.getProductInfo(varName, units);
 }
 
+ProductInfo *
+IOHmrg::getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits)
+{
+  return theProductInfos.getProductInfoByHmrgName(hmrgVarName, hmrgUnits);
+}
+
+int
+IOHmrg::resolveScaledNoCoverage(const std::string& hmrgVarName, const std::string& hmrgUnits, int dataScale)
+{
+  float ncVal      = -999.0f;
+  ProductInfo * pi = getProductInfoByHmrgName(hmrgVarName, hmrgUnits);
+
+  if (pi != nullptr) {
+    if (pi->varNoCoverage != ProductInfo::UNDEFINED) {
+      ncVal = pi->varNoCoverage;
+    } else {
+      // Product explicitly specifies "none" for no-coverage in table; return an out-of-short sentinel
+      return std::numeric_limits<int>::min();
+    }
+  }
+
+  // Standard MRMS convention stores varNoCoverage unscaled (e.g., -999 -> -9990 at scale 10);
+  // guard against overflow if a high-scale product (e.g., scale 100/1000) exceeds int16_t range.
+  const double scaled = static_cast<double>(ncVal) * static_cast<double>(dataScale);
+
+  if ((scaled >= static_cast<double>(std::numeric_limits<short int>::min())) &&
+    (scaled <= static_cast<double>(std::numeric_limits<short int>::max())))
+  {
+    return static_cast<int>(std::lround(scaled));
+  }
+  return -9990;
+}
+
 bool
 IOHmrg::HmrgToW2Name(const std::string& varName,
   std::string                         & outW2Name)
@@ -75,22 +112,18 @@ IOHmrg::isMRMSValidYear(int year)
 std::shared_ptr<DataType>
 IOHmrg::createDataType(IOConfig& config)
 {
-  fLogSevere("Here we at {}", __LINE__);
   URL url(config.getParamURL());
 
-  // fLogInfo("HMRG reader: {}", url.toString());
   std::shared_ptr<DataType> datatype = nullptr;
-
   gzFile fp = nullptr;
 
-  // Clear any errno from other stuff that might have set it already
-  // we could clear it in the macro..maybe best
   errno = 0;
   try{
     // FIXME: add a url to local temp file function to RAPIO.  We use URL's which can be remote.
-    fp = gzopen(url.toString().c_str(), "rb");
+    const std::string target = url.isLocal() ? url.getPath() : url.toString();
+    fp = gzopen(target.c_str(), "rb");
     if (fp == nullptr) {
-      fLogSevere("HRMG reader Couldn't open local file at {}, errno is {}", url.toString(), errno);
+      fLogSevere("HMRG reader couldn't open local file at {}, errno is {}", target, errno);
       return nullptr;
     }
     // --------------------------------------------------------------------------
@@ -98,24 +131,29 @@ IOHmrg::createDataType(IOConfig& config)
     // a Radar name, or a Year in little endian.  Some fuzzy logic here
     // We check names match letters and numbers, and year matches reasonably around
     // data expected.
-    // Note: noticed some HMET code they byte swap.  Soooo if we were on a Big Endian
-    // system this reader would fail at moment.
-    std::vector<unsigned char> v;
-    v.resize(4);
+    unsigned char v[4] = { 0, 0, 0, 0 };
+    const int nread    = gzread(fp, v, 4);
+    if (nread != 4) {
+      fLogSevere("HMRG reader: truncated or unreadable 4-byte header in {}", target);
+      gzclose(fp);
+      return nullptr;
+    }
+
     bool validASCII = true;
-    ERRNO(gzread(fp, &v[0], 4 * sizeof(unsigned char)));
     for (size_t i = 0; i < 4; i++) {
       const int c = v[i];
       if ((c >= 65) && (c <= 90)) { continue; }  // A-Z
-      if ((c >= 97) && (c <= 127)) { continue; } // a-z
+      if ((c >= 97) && (c <= 122)) { continue; } // a-z
       if ((c >= 48) && (c <= 57)) { continue; }  // 0-9
       validASCII = false;
       break;
     }
-    unsigned int firstYear = (v[0] | (v[1] << 8) | (v[2] << 16) | (v[3] << 24)); // little endian
-    #if IS_BIG_ENDIAN
-    OS::byteswap(firstYear);
-    #endif
+    const uint32_t firstYearU =
+      static_cast<uint32_t>(v[0])
+      | (static_cast<uint32_t>(v[1]) << 8)
+      | (static_cast<uint32_t>(v[2]) << 16)
+      | (static_cast<uint32_t>(v[3]) << 24); // always decoded as little-endian
+    const int firstYear  = static_cast<int>(firstYearU);
     const bool validYear = isMRMSValidYear(firstYear);
 
     // --------------------------------------------------------------------------
@@ -128,20 +166,30 @@ IOHmrg::createDataType(IOConfig& config)
       fLogInfo("HMRG reader: {} (Guess: MRMS Polar Binary)", url.toString());
       std::shared_ptr<IOSpecializer> fmt = IOHmrg::getIOSpecializer("RadialSet");
 
-      std::string radarName(v.begin(), v.end());
-      config.set("RadarName", radarName);
-      datatype = fmt->read(config);
+      if (fmt != nullptr) {
+        std::string radarName(reinterpret_cast<const char *>(v), 4);
+        config.set("RadarName", radarName);
+        datatype = fmt->read(config);
+      }
     } else if (validYear) {
       fLogInfo("HMRG reader: {} (Guess: MRMS Gridded Binary)", url.toString());
       std::shared_ptr<IOSpecializer> fmt = IOHmrg::getIOSpecializer("LatLonGrid");
 
-      config.set("DataYear", to_string(firstYear));
-      datatype = fmt->read(config);
+      if (fmt != nullptr) {
+        config.set("DataYear", std::to_string(firstYear));
+        datatype = fmt->read(config);
+      }
     } else {
-      fLogSevere("HRMG Reader: Unrecognizable radar name or valid year, can't process {}", url.toString());
+      fLogSevere("HMRG Reader: Unrecognizable radar name or valid year, can't process {}", url.toString());
     }
+    StreamBufferToKey(config, nullptr);
   } catch (const ErrnoException& ex) {
-    fLogSevere("Errno: {} {}", ex.getErrnoVal(), ex.getErrnoStr());
+    StreamBufferToKey(config, nullptr);
+    fLogSevere("HMRG Errno: {} {}", ex.getErrnoVal(), ex.getErrnoStr());
+    datatype = nullptr;
+  } catch (const std::exception& ex) {
+    StreamBufferToKey(config, nullptr);
+    fLogSevere("HMRG read error on {}: {}", url.toString(), ex.what());
     datatype = nullptr;
   }
   if (fp != nullptr) {
@@ -155,6 +203,10 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
   IOConfig                                       & config
 )
 {
+  if (dt == nullptr) {
+    return false;
+  }
+
   // ----------------------------------------------------------
   // Get specializer for the data type
   const std::string type = dt->getDataType();
@@ -176,9 +228,6 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
 
   // ----------------------------------------------------------
   // Write Hmrg
-
-  // Clear any errno from other stuff that might have set it already
-  // we could clear it in the macro..maybe best
   bool successful = false;
   gzFile fp       = nullptr;
 
@@ -189,7 +238,7 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
     // a special use case however
     fp = gzopen(filename.c_str(), "wb");
     if (fp == nullptr) {
-      fLogSevere("HRMG writer Couldn't open local file at {}, errno is {}", filename, errno);
+      fLogSevere("HMRG writer couldn't open local file at {}, errno is {}", filename, errno);
       return false;
     }
 
@@ -200,15 +249,29 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
       StreamBufferToKey(config, &g);
       successful = fmt->write(dt, config);
       StreamBufferToKey(config, nullptr);
+    } catch (const std::exception& e) {
+      StreamBufferToKey(config, nullptr);
+      successful = false;
+      fLogSevere("Failed to write hmrg file for DataType: {}", e.what());
     } catch (...) {
+      StreamBufferToKey(config, nullptr);
       successful = false;
       fLogSevere("Failed to write hmrg file for DataType");
     }
   } catch (const ErrnoException& ex) {
     fLogSevere("Errno: {} {}", ex.getErrnoVal(), ex.getErrnoStr());
+    successful = false;
   }
   if (fp != nullptr) {
-    gzclose(fp);
+    if (gzclose(fp) != Z_OK) {
+      fLogSevere("HMRG writer: gzclose reported an error for {}", filename);
+      successful = false;
+    }
+  }
+
+  if (!successful) {
+    OS::deleteFile(filename);
+    return false;
   }
 
   // ----------------------------------------------------------
@@ -220,9 +283,7 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
     config.set("compression", ""); // global for this run unless alg setting it
   }
 
-  if (successful) {
-    successful = postWriteProcess(filename, config);
-  }
+  successful = postWriteProcess(filename, config);
 
   // Standard output
   if (successful) {
@@ -235,20 +296,24 @@ IOHmrg::encodeDataType(std::shared_ptr<DataType> dt,
 StreamBuffer *
 IOHmrg::keyToStreamBuffer(IOConfig& keys)
 {
-  StreamBuffer * sb;
-
-  // Make sure enough address numbers for 128 bit machines and forever hopefully
   try{
-    unsigned long long rawPointer = std::stol(keys.get("BUFFER_ID"));
-    sb = (StreamBuffer *) (rawPointer); // Clip down to os pointer size
-  }catch (...) {                        // allow fail to nullptr
-    sb = nullptr;
+    const std::string val = keys.get("BUFFER_ID");
+    if (val.empty()) {
+      return nullptr;
+    }
+    const unsigned long long rawPointer = std::stoull(val);
+    return reinterpret_cast<StreamBuffer *>(static_cast<uintptr_t>(rawPointer));
+  }catch (...) {
+    return nullptr;
   }
-  return sb;
 }
 
 void
 IOHmrg::StreamBufferToKey(IOConfig& keys, StreamBuffer * sb)
 {
-  keys.set("BUFFER_ID", to_string((unsigned long long) (sb)));
+  if (sb == nullptr) {
+    keys.set("BUFFER_ID", "0");
+  } else {
+    keys.set("BUFFER_ID", std::to_string(static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(sb))));
+  }
 }

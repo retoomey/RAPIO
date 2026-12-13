@@ -4,8 +4,6 @@
 #include <iostream>
 #include <vector>
 
-using namespace std;
-
 namespace rapio {
 /** Stores product information required to convert WDSS-II NetCDF to
  * MRMS binary (QVS displayable) and back again.
@@ -21,11 +19,11 @@ public:
   ProductInfo();
 
   /** Build a product info with fields set */
-  ProductInfo(string vN, string vU, string vP, float vM, float vNC, int vS,
-    string pD, string wN, string wU, float wM, float wNC) :
-    varName(vN), varUnit(vU), varPrefix(vP), varMissing(vM),
+  ProductInfo(std::string vN, std::string vU, std::string vP, float vM, float vNC, int vS,
+    std::string pD, std::string wN, std::string wU, float wM, float wNC) :
+    varName(std::move(vN)), varUnit(std::move(vU)), varPrefix(std::move(vP)), varMissing(vM),
     varNoCoverage(vNC), varScale(vS),
-    productDir(pD), w2Name(wN), w2Unit(wU), w2Missing(wM), w2NoCoverage(wNC)
+    productDir(std::move(pD)), w2Name(std::move(wN)), w2Unit(std::move(wU)), w2Missing(wM), w2NoCoverage(wNC)
   { }
 
   /** Build a product info from another one */
@@ -43,15 +41,15 @@ public:
 
   // Table columns
 
-  string varName;
-  string varUnit;
-  string varPrefix;
+  std::string varName;
+  std::string varUnit;
+  std::string varPrefix;
   float varMissing;
   float varNoCoverage;
   int varScale;
-  string productDir;
-  string w2Name;
-  string w2Unit;
+  std::string productDir;
+  std::string w2Name;
+  std::string w2Unit;
   float w2Missing;
   float w2NoCoverage;
 };
@@ -67,9 +65,13 @@ public:
   void
   readConfigFile();
 
-  /** Get the product info based on fields */
+  /** Get the product info based on W2 name and units */
   ProductInfo *
-  getProductInfo(const std::string& varName, const std::string& units);
+  getProductInfo(const std::string& w2Name, const std::string& w2Units);
+
+  /** Get the product info based on HMRG variable name (and optional units) */
+  ProductInfo *
+  getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits = "");
 
   /** Give back W2 info based on passed in HMRG */
   bool

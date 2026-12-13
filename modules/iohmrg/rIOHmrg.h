@@ -6,6 +6,9 @@
 #include "rOS.h"
 #include "rBinaryIO.h"
 
+#include <algorithm>
+#include <cmath>
+#include <limits>
 #include <zlib.h>
 
 namespace rapio {
@@ -20,7 +23,10 @@ namespace rapio {
 class IOHmrg : public IODataType {
 public:
 
-  /** Help for ioimage module */
+  /** Maximum allowed binary payload size (2 GiB) to guard against corrupt headers */
+  static constexpr size_t MAX_HMRG_PAYLOAD_BYTES = (size_t(2) << 30);
+
+  /** Help for iohmrg module */
   virtual std::string
   getHelpString(const std::string& key) override;
 
@@ -49,7 +55,7 @@ public:
     } else if (v == dataMissing) {
       out = Constants::MissingData;
     } else {
-      out = (float) v / (float) dataScale;
+      out = static_cast<float>(v) / dataScale;
     }
     return out;
   }
@@ -61,20 +67,40 @@ public:
     SentinelDouble w2missing     = Constants::MissingData,
     SentinelDouble w2unavailable = Constants::DataUnavailable)
   {
+    auto clampShort = [](long val) -> short int {
+        constexpr long kMin = static_cast<long>(std::numeric_limits<short int>::min());
+        constexpr long kMax = static_cast<long>(std::numeric_limits<short int>::max());
+
+        return static_cast<short int>(std::clamp(val, kMin, kMax));
+      };
+
     short int out;
 
     // Some netcdf products aren't formatted 100% correctly, so the hmrg
     // sends in the special values
     if (v == w2unavailable) {
-      out = dataUnavailable;
+      out = clampShort(dataUnavailable);
     } else if (v == w2missing) {
-      out = dataMissing;
+      out = clampShort(dataMissing);
+    } else if (!std::isfinite(v)) {
+      out = clampShort(dataMissing);
     } else {
-      out = v * dataScale;
-      ON_BIG_ENDIAN(OS::byteswap(out));
+      const double scaled = static_cast<double>(v) * static_cast<double>(dataScale);
+      if (scaled >= static_cast<double>(std::numeric_limits<short int>::max())) {
+        out = std::numeric_limits<short int>::max();
+      } else if (scaled <= static_cast<double>(std::numeric_limits<short int>::min())) {
+        out = std::numeric_limits<short int>::min();
+      } else {
+        out = static_cast<short int>(std::lround(scaled));
+      }
     }
+    ON_BIG_ENDIAN(OS::byteswap(out));
     return out;
   }
+
+  /** Resolve the pre-scaled HMRG no-coverage integer sentinel for a product */
+  static int
+  resolveScaledNoCoverage(const std::string& hmrgVarName, const std::string& hmrgUnits, int dataScale);
 
   /** What we consider a valid year in the MRMS binary file,
    * used for validation of datatype */
@@ -85,16 +111,20 @@ public:
   static ProductInfo *
   getProductInfo(const std::string& varName, const std::string& units);
 
+  /** Give back product info table entry based on HMRG variable name */
+  static ProductInfo *
+  getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits = "");
+
   /** Give back W2 info based on passed in HMRG */
   static bool
   HmrgToW2Name(const std::string& varName,
     std::string                 & outW2Name);
 
-  /** Convert keys string to gzfile pointer in generic parameter passing */
+  /** Convert keys string to StreamBuffer pointer in generic parameter passing */
   static StreamBuffer *
   keyToStreamBuffer(IOConfig& keys);
 
-  /** Convert gzFile pointer to keys string in generic parameter passing */
+  /** Convert StreamBuffer pointer to keys string in generic parameter passing */
   static void
   StreamBufferToKey(IOConfig& config, StreamBuffer * b);
   // WRITING ------------------------------------------------------------

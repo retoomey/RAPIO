@@ -3,9 +3,10 @@
 #include "rError.h"
 #include "rBinaryIO.h"
 #include "rStrings.h"
-#include "rError.h"
 
+#include <algorithm>
 #include <iomanip>
+#include <limits>
 
 using namespace rapio;
 using namespace std;
@@ -14,13 +15,35 @@ size_t FusionBinaryTable::BLOCK_LEVEL;
 
 bool FusionBinaryTable::myStreamRead = false;
 
+namespace {
+constexpr size_t kValueRecordBytes    = (2 * sizeof(short)) + sizeof(char) + (2 * sizeof(float)); // 13 bytes
+constexpr size_t kMissingRecordBytes  = (3 * sizeof(short)) + sizeof(char);                       // 7 bytes
+constexpr size_t kMaxFusionTableBytes = (size_t(2) << 30);                                        // 2 GiB cap
+}
+
 FusionBinaryTable::~FusionBinaryTable()
 {
   // Ensure any open stream file is closed
-  if (myFile != 0) {
+  if (myFile != nullptr) {
     fclose(myFile);
-    myFile = 0;
+    myFile = nullptr;
   }
+}
+
+void
+FusionBinaryTable::rewind()
+{
+  if (myFile != nullptr) {
+    fclose(myFile);
+    myFile = nullptr;
+  }
+  myValueAt     = 0;
+  myMissingAt   = 0;
+  myRLECounter  = 0;
+  myXBlock      = 0;
+  myYBlock      = 0;
+  myZBlock      = 0;
+  myLengthBlock = 0;
 }
 
 void
@@ -35,19 +58,20 @@ FusionBinaryTable::getBlockLevels(std::vector<std::string>& levels) const
 bool
 FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
 {
+  rewind();
+  myDataPosition = 0;
+  myFilePath.clear();
+
   // Blocks have to be ordered by magic string
   // If superclass was able to read its block, then...
   if (BinaryTable::readBlock(path, fp) &&
     matchBlockLevel(FusionBinaryTable::BLOCK_LEVEL))
   {
-    // More header for us....
-    // FIXME: We 'could' generalize all DataType attributes by storing name/type and count.
-    // But that would make larger files.  We'll just do this for the moment.  Maybe a
-    // subclass that handles general DataGrids could be useful?
-    // I'm curious how much faster than netcdf we'd be doing it
-
     // Adding a version number for future use
-    BinaryIO::read_type<size_t>(myVersionID, fp);
+    if (!BinaryIO::read_type<size_t>(myVersionID, fp)) {
+      fLogSevere("FusionBinaryTable: truncated header reading version in {}", path);
+      return false;
+    }
     if (myVersionID != Version) {
       fLogSevere("Error reading raw file.  Version is unknown {}", myVersionID);
       return false;
@@ -55,41 +79,85 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
 
     std::string radarName, typeName, units;
     long xBase = 0, yBase = 0;
-    BinaryIO::read_type<char>(myMissingMode, fp);
-    BinaryIO::read_string8(radarName, fp);
+    if (!BinaryIO::read_type<char>(myMissingMode, fp) ||
+      !BinaryIO::read_string8(radarName, fp) ||
+      !BinaryIO::read_string8(typeName, fp) ||
+      !BinaryIO::read_string8(units, fp) ||
+      !BinaryIO::read_type<long>(xBase, fp) ||
+      !BinaryIO::read_type<long>(yBase, fp))
+    {
+      fLogSevere("FusionBinaryTable: truncated metadata header in {}", path);
+      return false;
+    }
     setString("Radarname", radarName);
-    BinaryIO::read_string8(typeName, fp);
     setString("Typename", typeName);
-    BinaryIO::read_string8(units, fp);
     setUnits(units);
-    BinaryIO::read_type<long>(xBase, fp);
     setLong("xBase", xBase);
-    BinaryIO::read_type<long>(yBase, fp);
     setLong("yBase", yBase);
 
     // LLH
-    double lat, lon;
-    float ht;
-    BinaryIO::read_type<double>(lat, fp);
-    BinaryIO::read_type<double>(lon, fp);
-    BinaryIO::read_type<float>(ht, fp);
+    double lat = 0.0, lon = 0.0;
+    float ht = 0.0f;
+    if (!BinaryIO::read_type<double>(lat, fp) ||
+      !BinaryIO::read_type<double>(lon, fp) ||
+      !BinaryIO::read_type<float>(ht, fp))
+    {
+      fLogSevere("FusionBinaryTable: truncated location header in {}", path);
+      return false;
+    }
     setLocation(LLH(lat, lon, ht));
 
     // Time
-    time_t t;
-    double f;
-    BinaryIO::read_type<time_t>(t, fp);
-    BinaryIO::read_type<double>(f, fp);
+    time_t t = 0;
+    double f = 0.0;
+    if (!BinaryIO::read_type<time_t>(t, fp) ||
+      !BinaryIO::read_type<double>(f, fp))
+    {
+      fLogSevere("FusionBinaryTable: truncated timestamp header in {}", path);
+      return false;
+    }
     setTime(Time(t, f));
 
     // Read the sizes of the value/missing arrays
-    BinaryIO::read_type<size_t>(myValueSize, fp);
-    BinaryIO::read_type<size_t>(myMissingSize, fp);
+    if (!BinaryIO::read_type<size_t>(myValueSize, fp) ||
+      !BinaryIO::read_type<size_t>(myMissingSize, fp))
+    {
+      fLogSevere("FusionBinaryTable: truncated size header in {}", path);
+      return false;
+    }
+
+    // Validate payload sizes against overflow, max bound, and actual remaining file bytes
+    if ((myValueSize > (kMaxFusionTableBytes / kValueRecordBytes)) ||
+      (myMissingSize > (kMaxFusionTableBytes / kMissingRecordBytes)))
+    {
+      fLogSevere("FusionBinaryTable: corrupt record counts (values={}, missings={}) in {}",
+        myValueSize, myMissingSize, path);
+      myValueSize   = 0;
+      myMissingSize = 0;
+      return false;
+    }
+    const size_t valueBytes   = myValueSize * kValueRecordBytes;
+    const size_t missingBytes = myMissingSize * kMissingRecordBytes;
+    if (valueBytes > (kMaxFusionTableBytes - missingBytes)) {
+      fLogSevere("FusionBinaryTable: combined payload exceeds 2 GiB limit in {}", path);
+      myValueSize   = 0;
+      myMissingSize = 0;
+      return false;
+    }
+    const size_t neededBytes = valueBytes + missingBytes;
+    const long remBytes      = BinaryIO::remainingFileBytes(fp);
+    if ((remBytes >= 0) && (neededBytes > static_cast<size_t>(remBytes))) {
+      fLogSevere("FusionBinaryTable: truncated file {} (need {} bytes, only {} remain)",
+        path, neededBytes, remBytes);
+      myValueSize   = 0;
+      myMissingSize = 0;
+      return false;
+    }
 
     // If not streaming, store in our internal fields (which can be large),
-    // otherwise we wait for a get() call
+    // otherwise record file position and stream on demand in get()
     if (!myStreamRead) {
-      myDataPosition = 0; // which marks it since we always have a header
+      myDataPosition = 0;
 
       myXs.resize(myValueSize);
       myYs.resize(myValueSize);
@@ -100,40 +168,65 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
       myYMissings.resize(myMissingSize);
       myZMissings.resize(myMissingSize);
       myLMissings.resize(myMissingSize);
+
       for (size_t i = 0; i < myValueSize; ++i) {
-        BinaryIO::read_type<short>(myXs[i], fp);
-        BinaryIO::read_type<short>(myYs[i], fp);
-        BinaryIO::read_type<char>(myZs[i], fp);
-        BinaryIO::read_type<float>(myNums[i], fp);
-        BinaryIO::read_type<float>(myDems[i], fp);
+        if (!BinaryIO::read_type<short>(myXs[i], fp) ||
+          !BinaryIO::read_type<short>(myYs[i], fp) ||
+          !BinaryIO::read_type<char>(myZs[i], fp) ||
+          !BinaryIO::read_type<float>(myNums[i], fp) ||
+          !BinaryIO::read_type<float>(myDems[i], fp))
+        {
+          fLogSevere("FusionBinaryTable: short read on value row {} of {} in {}", i, myValueSize, path);
+          myXs.clear();
+          myYs.clear();
+          myZs.clear();
+          myNums.clear();
+          myDems.clear();
+          myXMissings.clear();
+          myYMissings.clear();
+          myZMissings.clear();
+          myLMissings.clear();
+          myValueSize = myMissingSize = 0;
+          return false;
+        }
       }
       for (size_t i = 0; i < myMissingSize; ++i) {
-        BinaryIO::read_type<short>(myXMissings[i], fp);
-        BinaryIO::read_type<short>(myYMissings[i], fp);
-        BinaryIO::read_type<char>(myZMissings[i], fp);
-        BinaryIO::read_type<short>(myLMissings[i], fp);
+        if (!BinaryIO::read_type<short>(myXMissings[i], fp) ||
+          !BinaryIO::read_type<short>(myYMissings[i], fp) ||
+          !BinaryIO::read_type<char>(myZMissings[i], fp) ||
+          !BinaryIO::read_type<short>(myLMissings[i], fp))
+        {
+          fLogSevere("FusionBinaryTable: short read on missing row {} of {} in {}", i, myMissingSize, path);
+          myXs.clear();
+          myYs.clear();
+          myZs.clear();
+          myNums.clear();
+          myDems.clear();
+          myXMissings.clear();
+          myYMissings.clear();
+          myZMissings.clear();
+          myLMissings.clear();
+          myValueSize = myMissingSize = 0;
+          return false;
+        }
       }
-
-      /*
-       *  // The data fields
-       *  BinaryIO::read_vector(myXs, fp);
-       *  BinaryIO::read_vector(myYs, fp);
-       *  BinaryIO::read_vector(myZs, fp);
-       *  BinaryIO::read_vector(myNums, fp);
-       *  BinaryIO::read_vector(myDems, fp);
-       *
-       *  BinaryIO::read_vector(myXMissings, fp);
-       *  BinaryIO::read_vector(myYMissings, fp);
-       *  BinaryIO::read_vector(myZMissings, fp);
-       *  BinaryIO::read_vector(myLMissings, fp);
-       */
     } else {
+      myXs.clear();
+      myYs.clear();
+      myZs.clear();
+      myNums.clear();
+      myDems.clear();
+      myXMissings.clear();
+      myYMissings.clear();
+      myZMissings.clear();
+      myLMissings.clear();
+
       myDataPosition = ftell(fp);
-      myFilePath     = path;
-      myFile         = 0;
-      myValueAt      = 0;
-      myMissingAt    = 0;
-      myRLECounter   = 0;
+      if (myDataPosition < 1) {
+        fLogSevere("FusionBinaryTable: invalid stream data offset {} in {}", myDataPosition, path);
+        return false;
+      }
+      myFilePath = path;
     }
     return true;
   }
@@ -143,96 +236,145 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
 bool
 FusionBinaryTable::get(float& n, float& d, short& x, short& y, short& z)
 {
-  // We didn't read in streaming mode
+  // -------------------------------------------------------------------------
+  // Case 1: Non-streaming (in-memory) mode — myDataPosition == 0
+  // -------------------------------------------------------------------------
   if (myDataPosition < 1) {
-    return false;
-  }
-
-  // First time, try to reopen the file...
-  if (myFile == 0) {
-    myFile = fopen(myFilePath.c_str(), "rb");
-    if (fseek(myFile, myDataPosition, (SEEK_SET != 0))) {
-      fLogSevere("Couldn't read at position {}...", myDataPosition);
-      fclose(myFile);
-      myFile = 0;
-      return false;
-    }
-  }
-
-  // First read the non-missing values...
-  if (myValueSize > 0) {
-    if (myValueAt < myValueSize) {
-      BinaryIO::read_type<short>(x, myFile);
-      BinaryIO::read_type<short>(y, myFile);
-      char zc;
-      BinaryIO::read_type<char>(zc, myFile);
-      z = zc;
-      BinaryIO::read_type<float>(n, myFile);
-      BinaryIO::read_type<float>(d, myFile);
+    const size_t availValues = std::min({
+      myXs.size(), myYs.size(), myZs.size(), myNums.size(), myDems.size()
+    });
+    if (myValueAt < availValues) {
+      x = myXs[myValueAt];
+      y = myYs[myValueAt];
+      z = static_cast<short>(static_cast<unsigned char>(myZs[myValueAt]));
+      if (myZs[myValueAt] < 0) {
+        z = static_cast<short>(myZs[myValueAt]); // preserve signed char behavior
+      }
+      n = myNums[myValueAt];
+      d = myDems[myValueAt];
       myValueAt++;
       return true;
     }
-  }
 
-  // skip missing for moment
-  // ...then read the missing values from RLE arrays and expand
-  if (myMissingSize > 0) {
-    if (myMissingAt < myMissingSize) {
-      n = Constants::MissingData;
-      d = 1.0; // doesn't matter weighted average ignores missing
-
-      // Run length encoding expansion I goofed a few times,
-      // so extra description here:
-      // lengths: 5, 3
-      // values:  1  2
-      // --> 1 1 1 1 1 2 2 2  Expected output
-      //     0 1 2 3 4 0 1 2  RLECounter
-      //     0 0 0 0 0 1 1 1  MCounter
-      //     5 5 5 5 5 3 3 3  l (current length)
-
-      // If the first in the sequence...
+    const size_t availMissings = std::min({
+      myXMissings.size(), myYMissings.size(), myZMissings.size(), myLMissings.size()
+    });
+    while (myMissingAt < availMissings) {
       if (myRLECounter == 0) {
-        // Read the current RLE block
-        BinaryIO::read_type<short>(myXBlock, myFile);
-        BinaryIO::read_type<short>(myYBlock, myFile);
-        BinaryIO::read_type<char>(myZBlock, myFile);
-        BinaryIO::read_type<short>(myLengthBlock, myFile);
+        myXBlock      = myXMissings[myMissingAt];
+        myYBlock      = myYMissings[myMissingAt];
+        myZBlock      = myZMissings[myMissingAt];
+        myLengthBlock = myLMissings[myMissingAt];
+        if (myLengthBlock <= 0) {
+          // Skip degenerate/corrupt 0- or negative-length RLE run
+          myMissingAt++;
+          continue;
+        }
       }
-      x = myXBlock + myRLECounter;
+      n = Constants::MissingData;
+      d = 1.0f;
+      x = static_cast<short>(myXBlock + static_cast<int>(myRLECounter));
       y = myYBlock;
-      z = myZBlock;
-      // Update for the next missing, if any
+      z = static_cast<short>(myZBlock);
+
       myRLECounter++;
-      if (myRLECounter >= static_cast<size_t>(myLengthBlock)) { // overflow
+      if (myRLECounter >= static_cast<size_t>(myLengthBlock)) {
         myRLECounter = 0;
         myMissingAt++;
       }
       return true;
     }
+    return false;
   }
+
+  // -------------------------------------------------------------------------
+  // Case 2: Streaming (on-disk) mode — myDataPosition >= 1
+  // -------------------------------------------------------------------------
+  if (myFile == nullptr) {
+    if ((myValueAt >= myValueSize) && (myMissingAt >= myMissingSize)) {
+      return false;
+    }
+    myFile = fopen(myFilePath.c_str(), "rb");
+    if (myFile == nullptr) {
+      fLogSevere("FusionBinaryTable: unable to open '{}' for streaming", myFilePath);
+      return false;
+    }
+    if (fseek(myFile, myDataPosition, SEEK_SET) != 0) {
+      fLogSevere("Couldn't read at position {} in {}...", myDataPosition, myFilePath);
+      fclose(myFile);
+      myFile = nullptr;
+      return false;
+    }
+  }
+
+  // First read the non-missing values...
+  if (myValueAt < myValueSize) {
+    char zc = 0;
+    if (!BinaryIO::read_type<short>(x, myFile) ||
+      !BinaryIO::read_type<short>(y, myFile) ||
+      !BinaryIO::read_type<char>(zc, myFile) ||
+      !BinaryIO::read_type<float>(n, myFile) ||
+      !BinaryIO::read_type<float>(d, myFile))
+    {
+      fLogSevere("FusionBinaryTable: short read during streaming value {} of {} in {}",
+        myValueAt, myValueSize, myFilePath);
+      fclose(myFile);
+      myFile = nullptr;
+      return false;
+    }
+    z = static_cast<short>(zc);
+    myValueAt++;
+    return true;
+  }
+
+  // ...then read the missing values from RLE arrays and expand
+  while (myMissingAt < myMissingSize) {
+    if (myRLECounter == 0) {
+      if (!BinaryIO::read_type<short>(myXBlock, myFile) ||
+        !BinaryIO::read_type<short>(myYBlock, myFile) ||
+        !BinaryIO::read_type<char>(myZBlock, myFile) ||
+        !BinaryIO::read_type<short>(myLengthBlock, myFile))
+      {
+        fLogSevere("FusionBinaryTable: short read during streaming missing {} of {} in {}",
+          myMissingAt, myMissingSize, myFilePath);
+        fclose(myFile);
+        myFile = nullptr;
+        return false;
+      }
+      if (myLengthBlock <= 0) {
+        // Skip degenerate/corrupt 0- or negative-length RLE run
+        myMissingAt++;
+        continue;
+      }
+    }
+    n = Constants::MissingData;
+    d = 1.0f; // doesn't matter weighted average ignores missing
+    x = static_cast<short>(myXBlock + static_cast<int>(myRLECounter));
+    y = myYBlock;
+    z = static_cast<short>(myZBlock);
+
+    myRLECounter++;
+    if (myRLECounter >= static_cast<size_t>(myLengthBlock)) {
+      myRLECounter = 0;
+      myMissingAt++;
+    }
+    return true;
+  }
+
   // Nothing left...close file
   fclose(myFile);
-  myFile = 0;
+  myFile = nullptr;
   return false;
 } // FusionBinaryTable::get
 
 bool
 FusionBinaryTable::writeBlock(FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
   if (BinaryTable::writeBlock(fp)) {
-    // ----------------------------------------------------------
-    // Write our data block if available (match with read above)
-
-    // Header (attributes)
-    // FIXME: We 'could' generalize all DataType attributes by storing name/type and count.
-    // But that would make larger files.  We'll just do this for the moment.  Maybe a
-    // subclass that handles general DataGrids could be useful?
-
-    // Adding a version number for future use
-    BinaryIO::write_type<size_t>(myVersionID, fp);
-
     std::string radarName, typeName, units;
-    BinaryIO::write_type<char>(myMissingMode, fp);
     getString("Radarname", radarName);
     getString("Typename", typeName);
     units = getUnits();
@@ -240,64 +382,56 @@ FusionBinaryTable::writeBlock(FILE * fp)
     getLong("xBase", xBase);
     getLong("yBase", yBase);
 
-    LLH center = getLocation(); // next
+    LLH center = getLocation();
     Time t     = getTime();
 
-    // Write it
-    BinaryIO::write_string8(radarName, fp);
-    BinaryIO::write_string8(typeName, fp);
-    BinaryIO::write_string8(units, fp);
-    BinaryIO::write_type<long>(xBase, fp);
-    BinaryIO::write_type<long>(yBase, fp);
+    myValueSize = std::min({
+      myXs.size(), myYs.size(), myZs.size(), myNums.size(), myDems.size()
+    });
+    myMissingSize = std::min({
+      myXMissings.size(), myYMissings.size(), myZMissings.size(), myLMissings.size()
+    });
+
+    bool ok = true;
+    ok = ok && BinaryIO::write_type<size_t>(myVersionID, fp);
+    ok = ok && BinaryIO::write_type<char>(myMissingMode, fp);
+    ok = ok && BinaryIO::write_string8(radarName, fp);
+    ok = ok && BinaryIO::write_string8(typeName, fp);
+    ok = ok && BinaryIO::write_string8(units, fp);
+    ok = ok && BinaryIO::write_type<long>(xBase, fp);
+    ok = ok && BinaryIO::write_type<long>(yBase, fp);
 
     // Write LLH
-    BinaryIO::write_type<double>(center.getLatitudeDeg(), fp);
-    BinaryIO::write_type<double>(center.getLongitudeDeg(), fp);
-    BinaryIO::write_type<float>(center.getHeightKM(), fp);
+    ok = ok && BinaryIO::write_type<double>(center.getLatitudeDeg(), fp);
+    ok = ok && BinaryIO::write_type<double>(center.getLongitudeDeg(), fp);
+    ok = ok && BinaryIO::write_type<float>(center.getHeightKM(), fp);
 
     // Write Time
-    BinaryIO::write_type<time_t>(t.getSecondsSinceEpoch(), fp);
-    BinaryIO::write_type<double>(t.getFractional(), fp);
+    ok = ok && BinaryIO::write_type<time_t>(t.getSecondsSinceEpoch(), fp);
+    ok = ok && BinaryIO::write_type<double>(t.getFractional(), fp);
 
     // Write the sizes of the value/missing arrays
-    myValueSize   = myXs.size();
-    myMissingSize = myXMissings.size();
-    BinaryIO::write_type<size_t>(myValueSize, fp);
-    BinaryIO::write_type<size_t>(myMissingSize, fp);
+    ok = ok && BinaryIO::write_type<size_t>(myValueSize, fp);
+    ok = ok && BinaryIO::write_type<size_t>(myMissingSize, fp);
 
-    // The data fields.  Ok we wanna stream them back to save ram,
-    // so make the order streamable...
-    // which is probably slower.  We'll probably have to make blocks
-    // also this won't compress.  Kill me.
-    // FIXME: We'll probably have to block and byte-align and compress
-    for (size_t i = 0; i < myXs.size(); ++i) {
-      BinaryIO::write_type<short>(myXs[i], fp);
-      BinaryIO::write_type<short>(myYs[i], fp);
-      BinaryIO::write_type<char>(myZs[i], fp);
-      BinaryIO::write_type<float>(myNums[i], fp);
-      BinaryIO::write_type<float>(myDems[i], fp);
+    for (size_t i = 0; ok && (i < myValueSize); ++i) {
+      ok = ok && BinaryIO::write_type<short>(myXs[i], fp);
+      ok = ok && BinaryIO::write_type<short>(myYs[i], fp);
+      ok = ok && BinaryIO::write_type<char>(myZs[i], fp);
+      ok = ok && BinaryIO::write_type<float>(myNums[i], fp);
+      ok = ok && BinaryIO::write_type<float>(myDems[i], fp);
     }
-    for (size_t i = 0; i < myXMissings.size(); ++i) {
-      BinaryIO::write_type<short>(myXMissings[i], fp);
-      BinaryIO::write_type<short>(myYMissings[i], fp);
-      BinaryIO::write_type<char>(myZMissings[i], fp);
-      BinaryIO::write_type<short>(myLMissings[i], fp);
+    for (size_t i = 0; ok && (i < myMissingSize); ++i) {
+      ok = ok && BinaryIO::write_type<short>(myXMissings[i], fp);
+      ok = ok && BinaryIO::write_type<short>(myYMissings[i], fp);
+      ok = ok && BinaryIO::write_type<char>(myZMissings[i], fp);
+      ok = ok && BinaryIO::write_type<short>(myLMissings[i], fp);
     }
 
-    /*
-     *  BinaryIO::write_vector("X", myXs, fp);
-     *  BinaryIO::write_vector("Y", myYs, fp);
-     *  BinaryIO::write_vector("Z", myZs, fp);
-     *  BinaryIO::write_vector("N", myNums, fp);
-     *  BinaryIO::write_vector("D", myDems, fp);
-     *
-     *  BinaryIO::write_vector("Xm", myXMissings, fp);
-     *  BinaryIO::write_vector("Ym", myYMissings, fp);
-     *  BinaryIO::write_vector("Zm", myZMissings, fp);
-     *  BinaryIO::write_vector("Lm", myLMissings, fp);
-     */
-
-    return true;
+    if (!ok) {
+      fLogSevere("FusionBinaryTable: I/O error writing block");
+    }
+    return ok;
   }
   return false;
 } // FusionBinaryTable::writeBlock

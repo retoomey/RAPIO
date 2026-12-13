@@ -5,22 +5,75 @@
 #include <rOS.h>
 
 #include <algorithm>
+#include <cstring>
+#include <limits>
+#include <stdexcept>
 
 using namespace rapio;
 using namespace std;
 
+namespace {
+void
+gzReadExact(gzFile gz, void * dst, size_t totalBytes)
+{
+  if (gz == nullptr) {
+    throw std::runtime_error("GzipFileStreamBuffer: null gzFile");
+  }
+  auto * out       = static_cast<unsigned char *>(dst);
+  size_t remaining = totalBytes;
+  constexpr size_t MAX_CHUNK = static_cast<size_t>(std::numeric_limits<int>::max());
+
+  while (remaining > 0) {
+    const unsigned int chunk =
+      static_cast<unsigned int>(std::min<size_t>(remaining, MAX_CHUNK));
+    const int n = gzread(gz, out, chunk);
+    if (n <= 0) {
+      throw std::runtime_error("Failed to read from gzip stream (EOF or I/O error)");
+    }
+    out       += static_cast<size_t>(n);
+    remaining -= static_cast<size_t>(n);
+  }
+}
+
+void
+gzWriteExact(gzFile gz, const void * src, size_t totalBytes)
+{
+  if (gz == nullptr) {
+    throw std::runtime_error("GzipFileStreamBuffer: null gzFile");
+  }
+  const auto * in  = static_cast<const unsigned char *>(src);
+  size_t remaining = totalBytes;
+  constexpr size_t MAX_CHUNK = static_cast<size_t>(std::numeric_limits<int>::max());
+
+  while (remaining > 0) {
+    const unsigned int chunk =
+      static_cast<unsigned int>(std::min<size_t>(remaining, MAX_CHUNK));
+    const int n = gzwrite(gz, in, chunk);
+    if (n <= 0) {
+      throw std::runtime_error("Failed to write to gzip stream");
+    }
+    in        += static_cast<size_t>(n);
+    remaining -= static_cast<size_t>(n);
+  }
+}
+} // namespace
+
 bool
 FileStreamBuffer::seek(size_t position)
 {
-  ERRNO(fseek(file, position, SEEK_SET));
-  return true;
+  if ((file == nullptr) || (position > static_cast<size_t>(std::numeric_limits<long>::max()))) {
+    return false;
+  }
+  return (fseek(file, static_cast<long>(position), SEEK_SET) == 0);
 }
 
 bool
 GzipFileStreamBuffer::seek(size_t position)
 {
-  ERRNO(gzseek(gzfile, position, SEEK_SET));
-  return true;
+  if ((gzfile == nullptr) || (position > static_cast<size_t>(std::numeric_limits<z_off_t>::max()))) {
+    return false;
+  }
+  return (gzseek(gzfile, static_cast<z_off_t>(position), SEEK_SET) != -1);
 }
 
 bool
@@ -36,13 +89,29 @@ MemoryStreamBuffer::seek(size_t position)
 size_t
 FileStreamBuffer::tell() const
 {
-  return ftell(file);
+  if (file == nullptr) {
+    return 0;
+  }
+  const long pos = ftell(file);
+
+  if (pos < 0) {
+    throw std::runtime_error("FileStreamBuffer::tell failed");
+  }
+  return static_cast<size_t>(pos);
 }
 
 size_t
 GzipFileStreamBuffer::tell() const
 {
-  return gztell(gzfile);
+  if (gzfile == nullptr) {
+    return 0;
+  }
+  const z_off_t pos = gztell(gzfile);
+
+  if (pos < 0) {
+    throw std::runtime_error("GzipFileStreamBuffer::tell failed");
+  }
+  return static_cast<size_t>(pos);
 }
 
 size_t
@@ -54,97 +123,118 @@ MemoryStreamBuffer::tell() const
 void
 FileStreamBuffer::backward(size_t count)
 {
-  // Get the current position
+  if (file == nullptr) {
+    return;
+  }
   long currentPos = ftell(file);
 
   if (currentPos == -1) {
     return; // Error: Failed to get current position
   }
 
-  // Calculate the new position
-  long newPos = currentPos - static_cast<long>(count);
+  long newPos = 0;
 
-  // Ensure the new position is not before the beginning of the file
-  if (newPos < 0) {
-    newPos = 0; // Clamp to the start of the file
+  if (count < static_cast<size_t>(currentPos)) {
+    newPos = currentPos - static_cast<long>(count);
   }
 
-  ERRNO(fseek(file, newPos, SEEK_SET));
+  if (fseek(file, newPos, SEEK_SET) != 0) {
+    throw std::runtime_error("FileStreamBuffer::backward seek failed");
+  }
 }
 
 void
 GzipFileStreamBuffer::backward(size_t count)
 {
-  // Get the current position
-  long currentPos = gztell(gzfile);
+  if (gzfile == nullptr) {
+    return;
+  }
+  z_off_t currentPos = gztell(gzfile);
 
   if (currentPos == -1) {
     return; // Error: Failed to get current position
   }
 
-  // Calculate the new position
-  long newPos = currentPos - static_cast<long>(count);
+  z_off_t newPos = 0;
 
-  // Ensure the new position is not before the beginning of the file
-  if (newPos < 0) {
-    newPos = 0; // Clamp to the start of the file
+  if (count < static_cast<size_t>(currentPos)) {
+    newPos = currentPos - static_cast<z_off_t>(count);
   }
 
-  ERRNO(gzseek(gzfile, newPos, SEEK_SET));
+  if (gzseek(gzfile, newPos, SEEK_SET) == -1) {
+    throw std::runtime_error("GzipFileStreamBuffer::backward seek failed");
+  }
 }
 
 void
 MemoryStreamBuffer::backward(size_t count)
 {
-  myMarker -= count;
+  if (count >= myMarker) {
+    myMarker = 0;
+  } else {
+    myMarker -= count;
+  }
 }
 
 void
 FileStreamBuffer::forward(size_t count)
 {
-  // Get the current position
+  if (file == nullptr) {
+    return;
+  }
   long currentPos = ftell(file);
 
   if (currentPos == -1) {
     return; // Error: Failed to get current position
   }
 
-  // Calculate the new position
+  if (count > static_cast<size_t>(std::numeric_limits<long>::max() - currentPos)) {
+    throw std::out_of_range("FileStreamBuffer::forward offset overflow");
+  }
   long newPos = currentPos + static_cast<long>(count);
 
-  // FIXME: clamp to 0 and file size? or fail?
-  ERRNO(fseek(file, newPos, SEEK_SET));
+  if (fseek(file, newPos, SEEK_SET) != 0) {
+    throw std::runtime_error("FileStreamBuffer::forward seek failed");
+  }
 }
 
 void
 GzipFileStreamBuffer::forward(size_t count)
 {
-  // Get the current position
-  long currentPos = gztell(gzfile);
+  if (gzfile == nullptr) {
+    return;
+  }
+  z_off_t currentPos = gztell(gzfile);
 
   if (currentPos == -1) {
     return; // Error: Failed to get current position
   }
 
-  // Calculate the new position
-  long newPos = currentPos + static_cast<long>(count);
+  if (count > static_cast<size_t>(std::numeric_limits<z_off_t>::max() - currentPos)) {
+    throw std::out_of_range("GzipFileStreamBuffer::forward offset overflow");
+  }
+  z_off_t newPos = currentPos + static_cast<z_off_t>(count);
 
-  // FIXME: clamp to 0 and file size? or fail?
-  ERRNO(gzseek(gzfile, newPos, SEEK_SET));
+  if (gzseek(gzfile, newPos, SEEK_SET) == -1) {
+    throw std::runtime_error("GzipFileStreamBuffer::forward seek failed");
+  }
 }
 
 void
 MemoryStreamBuffer::forward(size_t count)
 {
+  ensureAvailable(count);
   myMarker += count;
 }
 
 int
 FileStreamBuffer::readInt()
 {
-  int temp;
+  int temp = 0;
 
-  ERRNO(fread(&temp, sizeof(int), 1, file));
+  if ((file == nullptr) || (fread(&temp, sizeof(int), 1, file) != 1)) {
+    throw std::runtime_error("Failed to read int from file stream (EOF or I/O error)");
+  }
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -155,15 +245,19 @@ FileStreamBuffer::writeInt(int i)
   int temp = i;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(fwrite(&temp, sizeof(int), 1, file));
+  if ((file == nullptr) || (fwrite(&temp, sizeof(int), 1, file) != 1)) {
+    throw std::runtime_error("Failed to write int to file stream");
+  }
 }
 
 short
 FileStreamBuffer::readShort()
 {
-  short temp;
+  short temp = 0;
 
-  ERRNO(fread(&temp, sizeof(short), 1, file));
+  if ((file == nullptr) || (fread(&temp, sizeof(short), 1, file) != 1)) {
+    throw std::runtime_error("Failed to read short from file stream (EOF or I/O error)");
+  }
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -174,15 +268,19 @@ FileStreamBuffer::writeShort(short s)
   short temp = s;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(fwrite(&temp, sizeof(short), 1, file));
+  if ((file == nullptr) || (fwrite(&temp, sizeof(short), 1, file) != 1)) {
+    throw std::runtime_error("Failed to write short to file stream");
+  }
 }
 
 float
 FileStreamBuffer::readFloat()
 {
-  float temp;
+  float temp = 0.0f;
 
-  ERRNO(fread(&temp, sizeof(float), 1, file));
+  if ((file == nullptr) || (fread(&temp, sizeof(float), 1, file) != 1)) {
+    throw std::runtime_error("Failed to read float from file stream (EOF or I/O error)");
+  }
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -193,46 +291,23 @@ FileStreamBuffer::writeFloat(float f)
   float temp = f;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(fwrite(&temp, sizeof(float), 1, file));
+  if ((file == nullptr) || (fwrite(&temp, sizeof(float), 1, file) != 1)) {
+    throw std::runtime_error("Failed to write float to file stream");
+  }
 }
 
 long
 FileStreamBuffer::bytesRemaining()
 {
-  // Get the current position in the file
-  long currentPos = ftell(file);
-
-  if (currentPos == -1) {
-    return -1; // Error: Failed to get current position
-  }
-
-  // Seek to the end of the file
-  if (fseek(file, 0, SEEK_END) != 0) {
-    return -1; // Error: Failed to seek to the end
-  }
-
-  // Get the total file size
-  long fileSize = ftell(file);
-
-  if (fileSize == -1) {
-    return -1; // Error: Failed to get file size
-  }
-
-  // Restore the original position
-  if (fseek(file, currentPos, SEEK_SET) != 0) {
-    return -1; // Error: Failed to restore the position
-  }
-
-  // Calculate the number of bytes remaining
-  return fileSize - currentPos;
+  return BinaryIO::remainingFileBytes(file);
 }
 
 int
 GzipFileStreamBuffer::readInt()
 {
-  int temp;
+  int temp = 0;
 
-  ERRNO(gzread(gzfile, &temp, sizeof(int)));
+  gzReadExact(gzfile, &temp, sizeof(int));
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -243,15 +318,15 @@ GzipFileStreamBuffer::writeInt(int i)
   int temp = i;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(gzwrite(gzfile, &temp, sizeof(int)));
+  gzWriteExact(gzfile, &temp, sizeof(int));
 }
 
 short
 GzipFileStreamBuffer::readShort()
 {
-  short temp;
+  short temp = 0;
 
-  ERRNO(gzread(gzfile, &temp, sizeof(short)));
+  gzReadExact(gzfile, &temp, sizeof(short));
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -262,15 +337,15 @@ GzipFileStreamBuffer::writeShort(short s)
   short temp = s;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(gzwrite(gzfile, &temp, sizeof(short)));
+  gzWriteExact(gzfile, &temp, sizeof(short));
 }
 
 float
 GzipFileStreamBuffer::readFloat()
 {
-  float temp;
+  float temp = 0.0f;
 
-  ERRNO(gzread(gzfile, &temp, sizeof(float)));
+  gzReadExact(gzfile, &temp, sizeof(float));
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
 }
@@ -281,16 +356,16 @@ GzipFileStreamBuffer::writeFloat(float f)
   float temp = f;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  ERRNO(gzwrite(gzfile, &temp, sizeof(float)));
+  gzWriteExact(gzfile, &temp, sizeof(float));
 }
 
 int
 MemoryStreamBuffer::readInt()
 {
   ensureAvailable(sizeof(int));
-  int temp;
+  int temp = 0;
 
-  std::memcpy(&temp, &myData[myMarker], sizeof(int));
+  std::memcpy(&temp, myData.data() + myMarker, sizeof(int));
   myMarker += sizeof(int);
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
   return temp;
@@ -304,7 +379,7 @@ MemoryStreamBuffer::writeInt(int i)
   int temp = i;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  std::memcpy(&myData[myMarker], &temp, sizeof(int));
+  std::memcpy(myData.data() + myMarker, &temp, sizeof(int));
   myMarker += sizeof(int);
 }
 
@@ -312,9 +387,9 @@ short
 MemoryStreamBuffer::readShort()
 {
   ensureAvailable(sizeof(short));
-  short temp;
+  short temp = 0;
 
-  std::memcpy(&temp, &myData[myMarker], sizeof(short));
+  std::memcpy(&temp, myData.data() + myMarker, sizeof(short));
   myMarker += sizeof(short);
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
 
@@ -325,9 +400,9 @@ float
 MemoryStreamBuffer::readFloat()
 {
   ensureAvailable(sizeof(float));
-  float temp;
+  float temp = 0.0f;
 
-  std::memcpy(&temp, &myData[myMarker], sizeof(float));
+  std::memcpy(&temp, myData.data() + myMarker, sizeof(float));
   myMarker += sizeof(float);
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
 
@@ -342,7 +417,7 @@ MemoryStreamBuffer::writeFloat(float f)
   float temp = f;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  std::memcpy(&myData[myMarker], &temp, sizeof(float));
+  std::memcpy(myData.data() + myMarker, &temp, sizeof(float));
   myMarker += sizeof(float);
 }
 
@@ -354,28 +429,35 @@ MemoryStreamBuffer::writeShort(short s)
   short temp = s;
 
   ON_ENDIAN_DIFF(myDataBigEndian, OS::byteswap(temp));
-  std::memcpy(&myData[myMarker], &temp, sizeof(short));
+  std::memcpy(myData.data() + myMarker, &temp, sizeof(short));
   myMarker += sizeof(short);
 }
 
 char
 FileStreamBuffer::readChar()
 {
-  char ch;
+  char ch = 0;
 
-  fread(&ch, sizeof(char), 1, file);
+  if ((file == nullptr) || (fread(&ch, sizeof(char), 1, file) != 1)) {
+    throw std::runtime_error("Failed to read char from file stream (EOF or I/O error)");
+  }
   return ch;
 }
 
 void
 FileStreamBuffer::writeChar(char c)
 {
-  fwrite(&c, sizeof(char), 1, file);
+  if ((file == nullptr) || (fwrite(&c, sizeof(char), 1, file) != 1)) {
+    throw std::runtime_error("Failed to write char to file stream");
+  }
 }
 
 std::string
 FileStreamBuffer::readString(size_t length)
 {
+  if ((file == nullptr) || (length == 0)) {
+    return { };
+  }
   std::string name(length, '\0'); // Allocate exact size
   size_t bytesRead = fread(&name[0], 1, length, file);
 
@@ -394,9 +476,12 @@ FileStreamBuffer::readString(size_t length)
 void
 FileStreamBuffer::writeString(const std::string& c, size_t upto)
 {
+  if (file == nullptr) {
+    throw std::runtime_error("FileStreamBuffer::writeString: null FILE*");
+  }
   size_t toWrite = std::min<size_t>(c.size(), upto);
 
-  if (fwrite(c.data(), 1, toWrite, file) != toWrite) {
+  if ((toWrite > 0) && (fwrite(c.data(), 1, toWrite, file) != toWrite)) {
     throw std::runtime_error("Failed to write string data to file: Short write or I/O error.");
   }
 
@@ -418,6 +503,12 @@ FileStreamBuffer::writeString(const std::string& c, size_t upto)
 void
 FileStreamBuffer::readVector(void * data, size_t size)
 {
+  if (size == 0) {
+    return;
+  }
+  if ((file == nullptr) || (data == nullptr)) {
+    throw std::runtime_error("FileStreamBuffer::readVector: null stream or destination");
+  }
   size_t bytesRead = fread(data, 1, size, file);
 
   if (bytesRead != size) {
@@ -428,6 +519,12 @@ FileStreamBuffer::readVector(void * data, size_t size)
 void
 FileStreamBuffer::writeVector(const void * data, size_t size)
 {
+  if (size == 0) {
+    return;
+  }
+  if ((file == nullptr) || (data == nullptr)) {
+    throw std::runtime_error("FileStreamBuffer::writeVector: null stream or source");
+  }
   if (fwrite(data, 1, size, file) != size) {
     throw std::runtime_error("Failed to write vector to file stream");
   }
@@ -436,23 +533,29 @@ FileStreamBuffer::writeVector(const void * data, size_t size)
 char
 GzipFileStreamBuffer::readChar()
 {
-  char ch;
+  char ch = 0;
 
-  gzread(gzfile, &ch, sizeof(char));
+  gzReadExact(gzfile, &ch, sizeof(char));
   return ch;
 }
 
 void
 GzipFileStreamBuffer::writeChar(char c)
 {
-  gzwrite(gzfile, &c, sizeof(char));
+  gzWriteExact(gzfile, &c, sizeof(char));
 }
 
 std::string
 GzipFileStreamBuffer::readString(size_t length)
 {
+  if ((gzfile == nullptr) || (length == 0)) {
+    return { };
+  }
+  if (length > static_cast<size_t>(std::numeric_limits<int>::max())) {
+    throw std::length_error("GzipFileStreamBuffer::readString length exceeds INT_MAX");
+  }
   std::string name(length, '\0'); // Pre-allocate buffer
-  int bytesRead = gzread(gzfile, &name[0], length);
+  int bytesRead = gzread(gzfile, &name[0], static_cast<unsigned int>(length));
 
   if (bytesRead <= 0) {
     return { }; // Error or EOF
@@ -470,8 +573,8 @@ GzipFileStreamBuffer::writeString(const std::string& c, size_t upto)
 {
   size_t toWrite = std::min(c.size(), upto);
 
-  if (gzwrite(gzfile, c.data(), toWrite) != static_cast<int>(toWrite)) {
-    throw std::runtime_error("Failed to write string to gzip stream");
+  if (toWrite > 0) {
+    gzWriteExact(gzfile, c.data(), toWrite);
   }
 
   // Optionally pad with nulls if needed
@@ -481,9 +584,7 @@ GzipFileStreamBuffer::writeString(const std::string& c, size_t upto)
 
     while (pad > 0) {
       size_t chunk = std::min(pad, sizeof(zeros));
-      if (gzwrite(gzfile, zeros, chunk) != static_cast<int>(chunk)) {
-        throw std::runtime_error("Failed to write null padding to gzip stream");
-      }
+      gzWriteExact(gzfile, zeros, chunk);
       pad -= chunk;
     }
   }
@@ -492,19 +593,25 @@ GzipFileStreamBuffer::writeString(const std::string& c, size_t upto)
 void
 GzipFileStreamBuffer::readVector(void * data, size_t size)
 {
-  int bytesRead = gzread(gzfile, data, static_cast<unsigned int>(size));
-
-  if (bytesRead != static_cast<int>(size)) {
-    throw std::runtime_error("Failed to read vector from gzip stream");
+  if (size == 0) {
+    return;
   }
+  if (data == nullptr) {
+    throw std::runtime_error("GzipFileStreamBuffer::readVector: null destination");
+  }
+  gzReadExact(gzfile, data, size);
 }
 
 void
 GzipFileStreamBuffer::writeVector(const void * data, size_t size)
 {
-  if (gzwrite(gzfile, data, size) != static_cast<int>(size)) {
-    throw std::runtime_error("Failed to write vector to gzip stream");
+  if (size == 0) {
+    return;
   }
+  if (data == nullptr) {
+    throw std::runtime_error("GzipFileStreamBuffer::writeVector: null source");
+  }
+  gzWriteExact(gzfile, data, size);
 }
 
 char
@@ -526,27 +633,25 @@ MemoryStreamBuffer::writeChar(char c)
 std::string
 MemoryStreamBuffer::readString(size_t length)
 {
-  // Check if there is enough data left to read
-  if (myMarker + length > myData.size()) {
-    throw std::out_of_range("Not enough data in memory buffer to read string");
+  ensureAvailable(length);
+  if (length == 0) {
+    return { };
   }
 
   // Read `length` bytes from the memory buffer
-  std::string result(length + 1, '\0'); // Create a string with space for `length` bytes + null terminator
+  std::string result(length, '\0');
 
-  std::memcpy(&result[0], &myData[myMarker], length);
+  std::memcpy(&result[0], myData.data() + myMarker, length);
 
   // Advance the marker
   myMarker += length;
 
   // Find the first occurrence of '\0' within the read portion
-  auto pos = std::find(result.begin(), result.begin() + length, '\0');
+  auto pos = std::find(result.begin(), result.end(), '\0');
 
   // Resize the string to remove any trailing zero bytes
   if (pos != result.end()) {
     result.resize(std::distance(result.begin(), pos));
-  } else {
-    result.resize(length); // Keep the full length if no null byte is found
   }
 
   return result;
@@ -555,6 +660,9 @@ MemoryStreamBuffer::readString(size_t length)
 void
 MemoryStreamBuffer::writeString(const std::string& c, size_t length)
 {
+  if (length == 0) {
+    return;
+  }
   makeSpace(length); // Check if we can write 'length' bytes
 
   // 1. Determine the number of characters to copy from the string
@@ -562,13 +670,13 @@ MemoryStreamBuffer::writeString(const std::string& c, size_t length)
 
   // 2. Copy the string content
   if (toCopy > 0) {
-    std::memcpy(&myData[myMarker], c.data(), toCopy);
+    std::memcpy(myData.data() + myMarker, c.data(), toCopy);
   }
 
   // 3. Pad with null characters if the string is shorter than 'length'
   if (toCopy < length) {
     size_t padding = length - toCopy;
-    std::memset(&myData[myMarker + toCopy], '\0', padding);
+    std::memset(myData.data() + myMarker + toCopy, '\0', padding);
   }
 
   // 4. Advance the marker by the fixed length
@@ -578,10 +686,16 @@ MemoryStreamBuffer::writeString(const std::string& c, size_t length)
 void
 MemoryStreamBuffer::readVector(void * data, size_t size)
 {
+  if (size == 0) {
+    return;
+  }
+  if (data == nullptr) {
+    throw std::runtime_error("MemoryStreamBuffer::readVector: null destination");
+  }
   ensureAvailable(size); // Check if 'size' bytes are available for reading
 
   // Copy 'size' bytes from the memory buffer at 'marker' to the external buffer 'data'
-  std::memcpy(data, &myData[myMarker], size);
+  std::memcpy(data, myData.data() + myMarker, size);
 
   // Advance the marker
   myMarker += size;
@@ -590,10 +704,16 @@ MemoryStreamBuffer::readVector(void * data, size_t size)
 void
 MemoryStreamBuffer::writeVector(const void * data, size_t size)
 {
+  if (size == 0) {
+    return;
+  }
+  if (data == nullptr) {
+    throw std::runtime_error("MemoryStreamBuffer::writeVector: null source");
+  }
   makeSpace(size); // Check if we have space to write 'size' bytes
 
   // Copy 'size' bytes from the external buffer 'data' to the memory buffer at 'marker'
-  std::memcpy(&myData[myMarker], data, size);
+  std::memcpy(myData.data() + myMarker, data, size);
 
   // Advance the marker
   myMarker += size;
@@ -643,61 +763,87 @@ StreamBuffer::setSameEndian(StreamBuffer& m)
   m.myDataBigEndian = myDataBigEndian;
 }
 
-void
+bool
 BinaryIO::write_string16(const std::string& s, FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
   size_t lenlong = s.size();
 
   if (lenlong > 65535) { lenlong = 65535; }
-  unsigned short len = (unsigned short) (lenlong);
+  unsigned short len = static_cast<unsigned short>(lenlong);
 
-  fwrite(&len, sizeof(len), 1, fp);
-  fwrite(s.c_str(), sizeof(char), len, fp);
+  if (fwrite(&len, sizeof(len), 1, fp) != 1) {
+    return false;
+  }
+  if ((len > 0) && (fwrite(s.data(), sizeof(char), len, fp) != len)) {
+    return false;
+  }
+  return true;
 }
 
-void
+bool
 BinaryIO::write_string8(const std::string& s, FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
   size_t lenlong = s.size();
 
   if (lenlong > 255) { lenlong = 255; }
-  unsigned char len = (unsigned char) (lenlong);
+  unsigned char len = static_cast<unsigned char>(lenlong);
 
-  fwrite(&len, sizeof(len), 1, fp);
-  fwrite(s.c_str(), sizeof(char), len, fp);
+  if (fwrite(&len, sizeof(len), 1, fp) != 1) {
+    return false;
+  }
+  if ((len > 0) && (fwrite(s.data(), sizeof(char), len, fp) != len)) {
+    return false;
+  }
+  return true;
 }
 
-void
+bool
 BinaryIO::read_string16(std::string& s, FILE * fp, size_t maxlen)
 {
+  if (fp == nullptr) {
+    s.clear();
+    return false;
+  }
+
   /** Read the length of the wanted string */
-  uint16_t len;
+  uint16_t len = 0;
 
   if (fread(&len, sizeof(len), 1, fp) != 1) {
     s.clear();
-    return;
+    return false;
   }
 
   if (len > maxlen) {
     s.clear();
-    return;
+    return false;
   }
 
-  rawReadString(s, len, fp);
+  return rawReadString(s, len, fp);
 }
 
-void
+bool
 BinaryIO::read_string8(std::string& s, FILE * fp)
 {
+  if (fp == nullptr) {
+    s.clear();
+    return false;
+  }
+
   /** Read the length of the wanted string */
-  unsigned char len;
+  unsigned char len = 0;
 
   if (fread(&len, 1, 1, fp) != 1) { // read 1 byte
     s.clear();
-    return;
+    return false;
   }
 
-  rawReadString(s, len, fp);
+  return rawReadString(s, len, fp);
 }
 
 Time
