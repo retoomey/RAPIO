@@ -469,7 +469,12 @@ public:
     iter.iterateRadialGates(myCallback);
 
     // Write the resulting product to disk (or the next pipeline step)
-    writeOutputProduct(vil->getTypeName(), vil);
+
+    // Update your fileprefix to include the {subtype} token
+    IOConfig myOverride;
+    myOverride.set("fileprefix","{source}/{datatype}/{subtype}/00.00/{time}");
+    writeOutputProduct(vil->getTypeName(), vil, myOverride); 
+    //writeOutputProduct(vil->getTypeName(), vil);
 
     if (!polar_only) {
         //An additional output.........LatLonVil
@@ -512,8 +517,8 @@ public:
         targetGrid->setSubType("LatLon");
 
     // Update your fileprefix to include the {subtype} token
-        IOConfig myOverride;
-        myOverride.set("fileprefix","{source}/{datatype}/{subtype}/00.00/{time}");
+        //IOConfig myOverride;
+        //myOverride.set("fileprefix","{source}/{datatype}/{subtype}/00.00/{time}");
         writeOutputProduct(targetGrid->getTypeName(), targetGrid, myOverride); 
     }
   }
