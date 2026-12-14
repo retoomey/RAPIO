@@ -64,7 +64,7 @@ NEXRADAccumulator::processRadial(const NEXRADMessage31Radial& radial)
     isNewSweep = true;
   } else if (radial.elevation_no != myCurrentSweepNo) {
     isNewSweep = true;
-  } else if (radial.startOfElev() && !myCurrentRadials.empty()) {
+  } else if ((radial.startOfElev() || radial.startOfVolume()) && !myCurrentRadials.empty()) {
     isNewSweep = true;
   }
 
@@ -91,6 +91,9 @@ NEXRADAccumulator::processRadial(const NEXRADMessage31Radial& radial)
   }
   if (radial.endOfVolume()) {
     myCurrentEndOfVolume = true;
+  }
+  if ((radial.vol_block.vcp > 0) && myHaveVCP && (myVCP.pattern_number != radial.vol_block.vcp)) {
+    myHaveVCP = false;
   }
 
   NEXRADMessage31Radial radCopy = radial;
@@ -134,19 +137,9 @@ NEXRADAccumulator::flush()
 LLH
 NEXRADAccumulator::resolveRadarLocation(const NEXRADMessage31Radial& firstRadial)
 {
-  // Strategy:
-  // 1. Prioritize internal Message 31 coordinates if available (site_lat, site_lon, site_ht).
-  // 2. Fallback to ConfigRadarInfo (radarinfo.xml) using radarName.
-  // Note: Future IOConfig options can select/force a specific source.
-  if (firstRadial.has_vol_block) {
-    float lat = firstRadial.vol_block.site_lat;
-    float lon = firstRadial.vol_block.site_lon;
-    float ht  = static_cast<float>(firstRadial.vol_block.site_ht) / 1000.0f;
-    if ((std::abs(lat) > 0.001f) || (std::abs(lon) > 0.001f)) {
-      return LLH(lat, lon, ht);
-    }
-  }
-
+  // Strategy (matches legacy ldm2netcdf):
+  // 1. Prioritize ConfigRadarInfo (radarinfo.xml) when radarName is known.
+  // 2. Fallback to internal Message 31 VOL block (site_lat, site_lon, site_ht + feedhorn_ht_above_ground).
   std::string name = myRadarName;
 
   if (name.empty() && (firstRadial.radar[0] != '\0')) {
@@ -155,6 +148,17 @@ NEXRADAccumulator::resolveRadarLocation(const NEXRADMessage31Radial& firstRadial
 
   if (!name.empty() && ConfigRadarInfo::haveRadar(name)) {
     return ConfigRadarInfo::getLocation(name);
+  }
+
+  if (firstRadial.has_vol_block) {
+    float lat = firstRadial.vol_block.site_lat;
+    float lon = firstRadial.vol_block.site_lon;
+    float totalHtMeters = static_cast<float>(firstRadial.vol_block.site_ht)
+      + static_cast<float>(firstRadial.vol_block.feedhorn_ht_above_ground);
+    float ht = totalHtMeters / 1000.0f;
+    if ((std::abs(lat) > 0.001f) || (std::abs(lon) > 0.001f)) {
+      return LLH(lat, lon, ht);
+    }
   }
 
   fLogInfo("NEXRADAccumulator: Unable to resolve radar location for site '{}', defaulting to 0,0", name);
@@ -246,7 +250,7 @@ NEXRADAccumulator::buildRadialSetForMoment(
         max_gates = mb.num_gates;
       }
       if (!foundMoment) {
-        firstGateDist = mb.getRangeToFirstGate() - (mb.getGateWidth() * 0.5f);
+        firstGateDist = mb.getRangeToFirstGate();
         gateWidth     = mb.getGateWidth();
         foundMoment   = true;
       }
@@ -390,6 +394,16 @@ NEXRADAccumulator::buildRadialSetForMoment(
   ArrayFloat1DPtr bwDegs      = rs->getFloat1DPtr(RadialSet::BeamWidth);
   ArrayFloat1DPtr gwMeters    = rs->getFloat1DPtr(RadialSet::GateWidth);
 
+  float physBeamWidth = 1.0f;
+  float cfgBw         = ConfigRadarInfo::getBeamwidth(checkRadar);
+
+  if (cfgBw > 0.0f) {
+    physBeamWidth = cfgBw;
+  }
+
+  rs->addFloat1D(RadialSet::AzimuthalSpacing, "Degrees", { 0 }, 1.0f);
+  ArrayFloat1DPtr azSpaceArr = rs->getFloat1DPtr(RadialSet::AzimuthalSpacing);
+
   const auto& effRadRad = (radRad ? *radRad : firstRad);
   float globalNyq       = effRadRad.radial_block.getNyquistVelocity();
 
@@ -421,8 +435,11 @@ NEXRADAccumulator::buildRadialSetForMoment(
     if (currAz < 0.0f) { currAz += 360.0f; }
     if (currAz >= 360.0f) { currAz -= 360.0f; }
 
-    (*azDegs)[r]   = currAz;
-    (*bwDegs)[r]   = rad.getAzimuthSpacing();
+    (*azDegs)[r] = currAz;
+    (*bwDegs)[r] = physBeamWidth;
+    if (azSpaceArr) {
+      (*azSpaceArr)[r] = rad.getAzimuthSpacing();
+    }
     (*gwMeters)[r] = gateWidth;
     if (nyqArr) {
       float rNyq = rad.has_rad_block ? rad.radial_block.getNyquistVelocity() : globalNyq;
@@ -454,8 +471,8 @@ NEXRADAccumulator::buildRadialSetForMoment(
     }
   }
 
-  // 5. Azimuthal spacing / beamwidth adjustment (curr to next difference)
-  if (num_radials > 1) {
+  // 5. Azimuthal spacing adjustment (curr to next difference)
+  if (azSpaceArr && (num_radials > 1)) {
     for (size_t r = 0; r < num_radials - 1; ++r) {
       float nextAz = (*azDegs)[r + 1];
       float curAz  = (*azDegs)[r];
@@ -464,10 +481,10 @@ NEXRADAccumulator::buildRadialSetForMoment(
       if (diff >= 360.0f) { diff -= 360.0f; }
       float nominalSpacing = myCurrentRadials[r].getAzimuthSpacing();
       if ((diff > 0.01f) && (diff <= 1.25f * nominalSpacing)) {
-        (*bwDegs)[r] = diff;
+        (*azSpaceArr)[r] = diff;
       }
     }
-    (*bwDegs)[num_radials - 1] = (*bwDegs)[num_radials - 2];
+    (*azSpaceArr)[num_radials - 1] = (*azSpaceArr)[num_radials - 2];
   }
 
   // 6. Set sweep and radar attributes
@@ -494,29 +511,24 @@ NEXRADAccumulator::buildRadialSetForMoment(
 
   std::string sailsScanStr = isSAILS ? "true" : "false";
 
-  rs->setString("SAILS_scan", sailsScanStr);
   rs->setDataAttributeValue("SAILS_scan", sailsScanStr, "text");
 
   std::string sovStr = myCurrentStartOfVolume ? "true" : "false";
 
-  rs->setString("StartOfVolume", sovStr);
   rs->setDataAttributeValue("StartOfVolume", sovStr, "text");
 
   std::string eovStr = myCurrentEndOfVolume ? "true" : "false";
 
-  rs->setString("EndOfVolume", eovStr);
   rs->setDataAttributeValue("EndOfVolume", eovStr, "text");
 
   if (myUseVolumeTime && myHaveVolumeStartTime && !isSAILS) {
     std::string volTimeStr = myVolumeStartTime.getString("%Y%m%d-%H%M%S");
-    rs->setString(Constants::FilenameDateTime, volTimeStr);
     rs->setDataAttributeValue(Constants::FilenameDateTime, volTimeStr, "dimensionless");
   }
 
   // Legacy MRMS VCP and elevation attributes
   std::string volElevIdxStr = std::to_string(firstRad.elevation_no);
 
-  rs->setString("volElevIndex", volElevIdxStr);
   rs->setDataAttributeValue("volElevIndex", volElevIdxStr, "dimensionless");
 
   if (myHaveVCP) {
@@ -529,11 +541,9 @@ NEXRADAccumulator::buildRadialSetForMoment(
     if (!volElevAngles.empty() && (volElevAngles.back() == ' ')) {
       volElevAngles.pop_back();
     }
-    rs->setString("volElevAngles", volElevAngles);
     rs->setDataAttributeValue("volElevAngles", volElevAngles, "Degrees");
 
     std::string reportedVcpStr = std::to_string(myVCP.pattern_number);
-    rs->setString("reported_vcp", reportedVcpStr);
     rs->setDataAttributeValue("reported_vcp", reportedVcpStr, "Degrees");
 
     uint16_t sectorSpare = 0;
@@ -552,67 +562,49 @@ NEXRADAccumulator::buildRadialSetForMoment(
     }
 
     std::string truncStr = isBitSet(myVCP.vcp_supplemental_data, HW09_TRUNCATED_VCP) ? "true" : "false";
-    rs->setString("TRUNCATED_VCP", truncStr);
     rs->setDataAttributeValue("TRUNCATED_VCP", truncStr, "text");
 
     std::string sailsVcpStr = isBitSet(myVCP.vcp_supplemental_data, HW10_SAILS_VCP) ? "true" : "false";
-    rs->setString("SAILS_VCP", sailsVcpStr);
     rs->setDataAttributeValue("SAILS_VCP", sailsVcpStr, "text");
 
     std::string mrleVcpStr = isBitSet(myVCP.vcp_supplemental_data, HW10_MRLE_VCP) ? "true" : "false";
-    rs->setString("MRLE_VCP", mrleVcpStr);
     rs->setDataAttributeValue("MRLE_VCP", mrleVcpStr, "text");
 
     std::string mpdaCutsStr = isBitSet(myVCP.vcp_supplemental_data, HW10_MPDA_CUTS_ADDED) ? "true" : "false";
-    rs->setString("MPDA_CUTS_ADDED", mpdaCutsStr);
     rs->setDataAttributeValue("MPDA_CUTS_ADDED", mpdaCutsStr, "text");
 
     std::string mpdaVcpStr = isBitSet(myVCP.vcp_supplemental_data, HW10_MPDA_VCP) ? "true" : "false";
-    rs->setString("MPDA_VCP", mpdaVcpStr);
     rs->setDataAttributeValue("MPDA_VCP", mpdaVcpStr, "text");
 
     std::string sailsCutStr = isBitSet(sectorSpare, HWE15_SAILS_CUT) ? "true" : "false";
-    rs->setString("SAILS_CUT", sailsCutStr);
     rs->setDataAttributeValue("SAILS_CUT", sailsCutStr, "text");
 
     std::string mrleCutStr = isBitSet(sectorSpare, HWE15_MRLE_CUT) ? "true" : "false";
-    rs->setString("MRLE_CUT", mrleCutStr);
     rs->setDataAttributeValue("MRLE_CUT", mrleCutStr, "text");
 
     std::string mpdaCutStr = isBitSet(sectorSpare, HWE15_MPDA_CUT) ? "true" : "false";
-    rs->setString("MPDA_CUT", mpdaCutStr);
     rs->setDataAttributeValue("MPDA_CUT", mpdaCutStr, "text");
 
     std::string baseTiltCutStr = isBitSet(sectorSpare, HWE15_BASE_TILT_CUT) ? "true" : "false";
-    rs->setString("BASE_TILT_CUT", baseTiltCutStr);
     rs->setDataAttributeValue("BASE_TILT_CUT", baseTiltCutStr, "text");
   } else {
     uint16_t sectorSpare = effElevRad.elev_block.sector1_spare;
-    rs->setString("TRUNCATED_VCP", "false");
     rs->setDataAttributeValue("TRUNCATED_VCP", "false", "text");
-    rs->setString("SAILS_VCP", "false");
     rs->setDataAttributeValue("SAILS_VCP", "false", "text");
-    rs->setString("MRLE_VCP", "false");
     rs->setDataAttributeValue("MRLE_VCP", "false", "text");
-    rs->setString("MPDA_CUTS_ADDED", "false");
     rs->setDataAttributeValue("MPDA_CUTS_ADDED", "false", "text");
-    rs->setString("MPDA_VCP", "false");
     rs->setDataAttributeValue("MPDA_VCP", "false", "text");
 
     std::string sailsCutStr = isBitSet(sectorSpare, HWE15_SAILS_CUT) ? "true" : "false";
-    rs->setString("SAILS_CUT", sailsCutStr);
     rs->setDataAttributeValue("SAILS_CUT", sailsCutStr, "text");
 
     std::string mrleCutStr = isBitSet(sectorSpare, HWE15_MRLE_CUT) ? "true" : "false";
-    rs->setString("MRLE_CUT", mrleCutStr);
     rs->setDataAttributeValue("MRLE_CUT", mrleCutStr, "text");
 
     std::string mpdaCutStr = isBitSet(sectorSpare, HWE15_MPDA_CUT) ? "true" : "false";
-    rs->setString("MPDA_CUT", mpdaCutStr);
     rs->setDataAttributeValue("MPDA_CUT", mpdaCutStr, "text");
 
     std::string baseTiltCutStr = isBitSet(sectorSpare, HWE15_BASE_TILT_CUT) ? "true" : "false";
-    rs->setString("BASE_TILT_CUT", baseTiltCutStr);
     rs->setDataAttributeValue("BASE_TILT_CUT", baseTiltCutStr, "text");
   }
 
@@ -630,116 +622,86 @@ NEXRADAccumulator::buildRadialSetForMoment(
 
   std::string cStr = std::to_string(-1.0f * dbz0Cal);
 
-  rs->setString("C", cStr);
   rs->setDataAttributeValue("C", cStr, "dimensionless");
 
-  rs->setString("Cal_Z", "0.0");
   rs->setDataAttributeValue("Cal_Z", "0.0", "dBZ");
 
-  rs->setString("Cal_Zdr", "0.0");
   rs->setDataAttributeValue("Cal_Zdr", "0.0", "dB");
 
   std::string freezeStr = std::to_string(static_cast<double>(Constants::MissingData));
 
-  rs->setString("Freezing_Level", freezeStr);
   rs->setDataAttributeValue("Freezing_Level", freezeStr, "Meter");
 
   std::string sysZdrStr = std::to_string(sysZdr);
 
-  rs->setString("System_Zdr", sysZdrStr);
   rs->setDataAttributeValue("System_Zdr", sysZdrStr, "dB");
 
   std::string minPhiDPStr = std::to_string(minPhiDP);
 
-  rs->setString("Min_Sys_PhiDP", minPhiDPStr);
   rs->setDataAttributeValue("Min_Sys_PhiDP", minPhiDPStr, "Degree");
 
   std::string unambRangeStr = std::to_string(effRadRad.radial_block.getUnambiguousRangeKm());
 
-  rs->setString("Unambiguous_Range", unambRangeStr);
   rs->setDataAttributeValue("Unambiguous_Range", unambRangeStr, "kilometer");
 
   std::string hNoiseStr = std::to_string(effRadRad.radial_block.hor_noise_level);
 
-  rs->setString("Horizontal_Noise", hNoiseStr);
   rs->setDataAttributeValue("Horizontal_Noise", hNoiseStr, "dBm");
 
   std::string vNoiseStr = std::to_string(effRadRad.radial_block.ver_noise_level);
 
-  rs->setString("Vertical_Noise", vNoiseStr);
   rs->setDataAttributeValue("Vertical_Noise", vNoiseStr, "dBm");
 
   std::string atmosStr = std::to_string(atmosAtten);
 
-  rs->setString("Atmos", atmosStr);
   rs->setDataAttributeValue("Atmos", atmosStr, "dB/km");
 
   std::string hPowerStr = std::to_string(horTxPower);
 
-  rs->setString("Horizontal_Trans_Power", hPowerStr);
   rs->setDataAttributeValue("Horizontal_Trans_Power", hPowerStr, "kW");
 
   std::string vPowerStr = std::to_string(verTxPower);
 
-  rs->setString("Vertical_Trans_Power", vPowerStr);
   rs->setDataAttributeValue("Vertical_Trans_Power", vPowerStr, "kW");
 
   auto itMoment = firstRad.moments.find(rawMomentName);
 
   if (itMoment != firstRad.moments.end()) {
     std::string toverStr = std::to_string(itMoment->second.threshold_for_overlayed / 10.0f);
-    rs->setString("Tover", toverStr);
     rs->setDataAttributeValue("Tover", toverStr, "db");
 
     std::string snrStr = std::to_string(itMoment->second.snr_threshold / 8.0f);
-    rs->setString("SNR_Threshold", snrStr);
     rs->setDataAttributeValue("SNR_Threshold", snrStr, "dB");
   }
 
-  // ZDR Bias Estimate Weighted Mean (Build 20+)
-  // Default to 0.000000 matching legacy ldm2netcdf output
+  // ZDR Bias Estimate Weighted Mean (Build 20+, ICD 2620002 Table XVII-B)
   double biasVal = Constants::DataUnavailable;
 
   if (volRad && (volRad->vol_block.major_version > 2)) {
-    int16_t rawBias = volRad->vol_block.zdr_bias_estimate_weighted_mean;
-    // ICD 2620002 Table XVII-E comment (33): 0 means not available
-    if (rawBias != 0) {
-      auto itZDR = firstRad.moments.find("ZDR");
-      if (itZDR == firstRad.moments.end()) {
-        for (const auto& rad : myCurrentRadials) {
-          auto it = rad.moments.find("ZDR");
-          if (it != rad.moments.end()) {
-            itZDR = it;
-            break;
-          }
-        }
-      }
-      if (itZDR != firstRad.moments.end()) {
-        const auto& zdrM = itZDR->second;
-        double scale     = (zdrM.scale != 0.0f) ? static_cast<double>(zdrM.scale) : 1.0;
-        double converted = (static_cast<double>(rawBias) - zdrM.offset) / scale;
-        // Meteorological bounds check for ZDR bias (typically within [-14.0, 20.0] dB)
-        if ((converted >= -14.0) && (converted <= 20.0)) {
-          biasVal = converted;
-        } else if (rawBias == 1) {
-          biasVal = Constants::RangeFolded;
-        }
+    uint16_t rawBias = volRad->vol_block.zdr_bias_estimate_weighted_mean;
+    if (rawBias == 0) {
+      biasVal = Constants::DataUnavailable;
+    } else if (rawBias == 1) {
+      biasVal = Constants::RangeFolded;
+    } else {
+      double converted = (static_cast<double>(rawBias) - 418.0) / 32.0;
+      if ((converted >= -14.0) && (converted <= 20.0)) {
+        biasVal = converted;
+      } else {
+        biasVal = Constants::DataUnavailable;
       }
     }
   }
   std::string biasStr = std::to_string(biasVal);
 
-  rs->setString("ZDR_Bias_Estimate_Weighted_Mean", biasStr);
   rs->setDataAttributeValue("ZDR_Bias_Estimate_Weighted_Mean", biasStr, "dB");
 
   // Format elevation subtype e.g. "00.50"
   std::string elevStr = DataType::formatString(targetElevDegs, 5, 2);
 
   rs->setSubType(elevStr);
-  rs->setString("SubType", elevStr);
   std::string elevAngleStr = std::to_string(targetElevDegs);
 
-  rs->setString("Elevation", elevAngleStr);
   rs->setDataAttributeValue("Elevation", elevAngleStr, "Degrees");
 
   if (myAlignmentResolution > 0.0f) {
@@ -747,7 +709,6 @@ NEXRADAccumulator::buildRadialSetForMoment(
     if (targetRadials > 0) {
       rs = rs->Remap(rs->getGateWidthKMs() * 1000.0f, targetRadials, rs->getNumGates(), false);
       rs->setSubType(elevStr);
-      rs->setString("SubType", elevStr);
     }
   }
 
@@ -886,7 +847,6 @@ NEXRADAccumulator::buildHVAzNoiseTable()
 
   if (myUseVolumeTime && myHaveVolumeStartTime && !isSAILS) {
     std::string volTimeStr = myVolumeStartTime.getString("%Y%m%d-%H%M%S");
-    table->setString(Constants::FilenameDateTime, volTimeStr);
     table->setDataAttributeValue(Constants::FilenameDateTime, volTimeStr, "dimensionless");
   }
 
@@ -895,7 +855,6 @@ NEXRADAccumulator::buildHVAzNoiseTable()
   if (radarName.empty() && (firstRad.radar[0] != '\0')) {
     radarName = firstRad.radar;
   }
-  table->setString("radarName", radarName);
   table->setDataAttributeValue("radarName", radarName, "dimensionless");
 
   int vcpNum = 0;
@@ -928,31 +887,24 @@ NEXRADAccumulator::buildHVAzNoiseTable()
   }
   std::string vcpStr = std::to_string(vcpNum);
 
-  table->setString("vcp", vcpStr);
   table->setDataAttributeValue("vcp", vcpStr, "dimensionless");
 
   std::string elevStr = DataType::formatString(targetElevDegs, 5, 2);
 
   table->setSubType(elevStr);
-  table->setString("SubType", elevStr);
-  table->setDataAttributeValue("SubType", elevStr, "dimensionless");
   std::string elevAngleStr = std::to_string(targetElevDegs);
 
-  table->setString("Elevation", elevAngleStr);
   table->setDataAttributeValue("Elevation", elevAngleStr, "Degrees");
   std::string eovStr = myCurrentEndOfVolume ? "true" : "false";
 
-  table->setString("EndOfVolume", eovStr);
   table->setDataAttributeValue("EndOfVolume", eovStr, "text");
   std::string sailsScanStr = isSAILS ? "true" : "false";
 
-  table->setString("SAILS_scan", sailsScanStr);
   table->setDataAttributeValue("SAILS_scan", sailsScanStr, "text");
 
   for (const auto& rad : myCurrentRadials) {
     if (rad.has_vol_block) {
       std::string sysZdrStr = std::to_string(rad.vol_block.zdr_calibration);
-      table->setString("System_Zdr", sysZdrStr);
       table->setDataAttributeValue("System_Zdr", sysZdrStr, "dB");
       break;
     }
@@ -1046,13 +998,9 @@ NEXRADAccumulator::materializePendingTables()
     table->setTime(t);
     if (myUseVolumeTime && myHaveVolumeStartTime) {
       std::string volTimeStr = myVolumeStartTime.getString("%Y%m%d-%H%M%S");
-      table->setString(Constants::FilenameDateTime, volTimeStr);
       table->setDataAttributeValue(Constants::FilenameDateTime, volTimeStr, "dimensionless");
     }
     table->setSubType("00.00");
-    table->setString("SubType", "00.00");
-    table->setDataAttributeValue("SubType", "00.00", "dimensionless");
-    table->setString("radarName", radarName);
     table->setDataAttributeValue("radarName", radarName, "dimensionless");
 
     std::vector<std::pair<std::string, DataColumn::Type> > schema = {
@@ -1158,13 +1106,9 @@ NEXRADAccumulator::materializePendingTables()
     table->setTime(t);
     if (myUseVolumeTime && myHaveVolumeStartTime) {
       std::string volTimeStr = myVolumeStartTime.getString("%Y%m%d-%H%M%S");
-      table->setString(Constants::FilenameDateTime, volTimeStr);
       table->setDataAttributeValue(Constants::FilenameDateTime, volTimeStr, "dimensionless");
     }
     table->setSubType("00.00");
-    table->setString("SubType", "00.00");
-    table->setDataAttributeValue("SubType", "00.00", "dimensionless");
-    table->setString("radarName", radarName);
     table->setDataAttributeValue("radarName", radarName, "dimensionless");
 
     std::vector<std::pair<std::string, DataColumn::Type> > schema = {

@@ -455,7 +455,8 @@ BOOST_AUTO_TEST_CASE(TestTDWRNetcdfMultiDirAndFMLNotifications)
       BOOST_CHECK_MESSAGE(fs::exists(resolvedPath),
         "Resolved TDWR FML record path does not exist on disk: " << resolvedPath);
       BOOST_CHECK_MESSAGE(resolvedPath.rfind(outDirStr, 0) == 0,
-        "Resolved TDWR FML record path '" << resolvedPath << "' did not expand {indexlocation} to '" << outDirStr << "'");
+        "Resolved TDWR FML record path '" << resolvedPath << "' did not expand {indexlocation} to '" << outDirStr <<
+        "'");
     }
     hist.disconnect();
   }

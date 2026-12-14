@@ -146,8 +146,8 @@ RadialSet::Remap(const float gateWidthMeters,
     }
   }
 
-  if (haveArrayName(AzimuthSpacing)) {
-    R->addFloat1D(AzimuthSpacing, "Degrees", { 0 }, (numRadials > 0) ? (360.0f / numRadials) : 1.0f);
+  if (haveArrayName(AzimuthalSpacing) || haveArrayName(AzimuthSpacing)) {
+    R->addFloat1D(AzimuthalSpacing, "Degrees", { 0 }, (numRadials > 0) ? (360.0f / numRadials) : 1.0f);
   }
 
   return R;
@@ -459,7 +459,6 @@ RadialSet::setGlobalNyquistVelocity(float nyquist)
   // Set the global attribute
   std::string nyqStr = std::to_string(nyquist);
 
-  setString("Nyquist_Vel", nyqStr);
   setDataAttributeValue("Nyquist_Vel", nyqStr, "MetersPerSecond");
 }
 

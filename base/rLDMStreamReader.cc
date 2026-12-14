@@ -265,6 +265,26 @@ rLDMStreamReader::processStreamBuffer(bool isFlushing)
       }
     }
 
+    if (decodeBES32(curPtr) == 0) {
+      if ((streamAvail < 28) && !isFlushing) {
+        break;
+      }
+      if (looksLikeUncompressedNEXRADMessage(curPtr, streamAvail)) {
+        const uint8_t msgType  = static_cast<uint8_t>(curPtr[15]);
+        const size_t frameSize = (msgType != 31) ? 2432 : (12 + static_cast<size_t>(decodeBE16(curPtr + 12)) * 2);
+        if ((streamAvail < frameSize) && !isFlushing) {
+          break;
+        }
+        const size_t emitSize = std::min(streamAvail, frameSize);
+        if (myPayloadCallback) {
+          std::vector<char> msgChunk(curPtr, curPtr + emitSize);
+          myPayloadCallback(msgChunk);
+        }
+        myStreamReadPos += emitSize;
+        continue;
+      }
+    }
+
     int32_t rec_len = decodeBES32(curPtr);
 
     if ((rec_len == INT32_MIN) || (std::abs(rec_len) > 5000000)) {
@@ -349,10 +369,36 @@ rLDMStreamReader::processStreamBuffer(bool isFlushing)
         {
           break;
         }
+        if ((streamAvail - nullBytes >= 4) &&
+          ((std::strncmp(curPtr + nullBytes, "AR2V", 4) == 0) ||
+          (std::strncmp(curPtr + nullBytes, "ARCH", 4) == 0)))
+        {
+          break;
+        }
+        if ((nullBytes > 0) && looksLikeUncompressedNEXRADMessage(curPtr + nullBytes, streamAvail - nullBytes)) {
+          break;
+        }
         if (curPtr[nullBytes] != 0) {
           break;
         }
         nullBytes++;
+      }
+      const char * remPtr       = curPtr + nullBytes;
+      const size_t remLen       = streamAvail - nullBytes;
+      const auto * urem         = reinterpret_cast<const uint8_t *>(remPtr);
+      const bool knownNextMagic =
+        ((remLen >= 3) && (remPtr[0] == 'B') && (remPtr[1] == 'Z') && (remPtr[2] == 'h')) ||
+        ((remLen >= 7) && (remPtr[4] == 'B') && (remPtr[5] == 'Z') && (remPtr[6] == 'h') &&
+        (decodeBES32(remPtr) != 0)) ||
+        ((remLen >= 4) && ((std::strncmp(remPtr, "AR2V", 4) == 0) || (std::strncmp(remPtr, "ARCH", 4) == 0))) ||
+        ((remLen >= 2) && (urem[0] == 0x2b) && ((urem[1] == 0x00) || (urem[1] == 0x01)));
+
+      if (!isFlushing && !knownNextMagic && (remLen < 16)) {
+        const size_t keepZeros = std::min<size_t>(nullBytes, 13);
+        nullBytes -= keepZeros;
+        if (nullBytes == 0) {
+          break;
+        }
       }
       if (nullBytes > 0) {
         fLogInfo("rLDMStreamReader: Spool of {} null bytes encountered (LDM padding), advancing buffer", nullBytes);
@@ -367,7 +413,7 @@ rLDMStreamReader::processStreamBuffer(bool isFlushing)
         streamAvail     -= 4;
         curPtr += 4;
       }
-      if ((streamAvail < 4) && std::all_of(curPtr, curPtr + streamAvail, [](char c) {
+      if (isFlushing && (streamAvail < 4) && std::all_of(curPtr, curPtr + streamAvail, [](char c) {
           return c == 0;
         }))
       {
@@ -396,7 +442,7 @@ rLDMStreamReader::processStreamBuffer(bool isFlushing)
   // Trailing null padding: if fewer than 4 bytes remain and all are 0x00, clear rather than stall
   size_t remaining = myStreamBuffer.size() - myStreamReadPos;
 
-  if ((remaining > 0) && (remaining < 4)) {
+  if (isFlushing && (remaining > 0) && (remaining < 4)) {
     const char * curPtr = myStreamBuffer.data() + myStreamReadPos;
     if (std::all_of(curPtr, curPtr + remaining, [](char c) {
         return c == 0;
@@ -488,10 +534,39 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
   size_t filesProcessed = 0;
   std::string activeFile;
   std::uintmax_t activeOffset = 0;
+  auto lastGrowthTime         = std::chrono::steady_clock::now();
+  auto lastPruneTime = std::chrono::steady_clock::now();
 
-  auto readAvailableFromActiveFile = [&](bool finalizing) {
-      if (activeFile.empty()) {
+  auto pruneProcessedFiles = [&](bool force) {
+      if (myProcessedFiles.size() <= 10000) {
         return;
+      }
+      const auto now = std::chrono::steady_clock::now();
+
+      if (!force && ((now - lastPruneTime) < std::chrono::seconds(60))) {
+        return;
+      }
+      lastPruneTime = now;
+      for (auto it = myProcessedFiles.begin(); it != myProcessedFiles.end();) {
+        std::error_code pruneEc;
+        if (!fs::exists(*it, pruneEc)) {
+          it = myProcessedFiles.erase(it);
+        } else {
+          ++it;
+        }
+      }
+      if (myProcessedFiles.size() > 20000) {
+        auto eraseEnd = myProcessedFiles.begin();
+        std::advance(eraseEnd, static_cast<std::ptrdiff_t>(myProcessedFiles.size() - 10000));
+        myProcessedFiles.erase(myProcessedFiles.begin(), eraseEnd);
+      }
+    };
+
+  auto readAvailableFromActiveFile = [&](bool finalizing) -> bool {
+      bool didReadBytes = false;
+
+      if (activeFile.empty()) {
+        return false;
       }
 
       std::error_code ec;
@@ -517,7 +592,9 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
                 std::streamsize bytesRead = in.gcount();
                 if (bytesRead > 0) {
                   pushBytes(buf.data(), static_cast<size_t>(bytesRead));
-                  activeOffset += static_cast<std::uintmax_t>(bytesRead);
+                  activeOffset  += static_cast<std::uintmax_t>(bytesRead);
+                  lastGrowthTime = std::chrono::steady_clock::now();
+                  didReadBytes   = true;
                 }
               }
             }
@@ -551,6 +628,7 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
         activeFile.clear();
         activeOffset = 0;
       }
+      return didReadBytes;
     };
 
   fLogInfo(
@@ -643,24 +721,16 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
         }
       }
 
-      if (myProcessedFiles.size() > 10000) {
-        for (auto it = myProcessedFiles.begin(); it != myProcessedFiles.end();) {
-          std::error_code ec;
-          if (!fs::exists(*it, ec)) {
-            it = myProcessedFiles.erase(it);
-          } else {
-            ++it;
-          }
-        }
-      }
+      pruneProcessedFiles(true);
 
       break;
     }
 
     // Real-time mode (onceOnly == false): tail active file across polls until a newer file arrives
     if (activeFile.empty() && !candidateFiles.empty()) {
-      activeFile   = candidateFiles.front();
-      activeOffset = 0;
+      activeFile     = candidateFiles.front();
+      activeOffset   = 0;
+      lastGrowthTime = std::chrono::steady_clock::now();
       fLogInfo("rLDMStreamReader: Tailing file '{}'", activeFile);
     }
 
@@ -691,29 +761,29 @@ rLDMStreamReader::listenDirectory(std::atomic<bool> * stopRequested)
 
         for (const auto& f : candidateFiles) {
           if (myProcessedFiles.find(f) == myProcessedFiles.end()) {
-            activeFile   = f;
-            activeOffset = 0;
+            activeFile     = f;
+            activeOffset   = 0;
+            lastGrowthTime = std::chrono::steady_clock::now();
             fLogInfo("rLDMStreamReader: Tailing file '{}'", activeFile);
             break;
           }
         }
         continue;
       } else {
-        readAvailableFromActiveFile(false);
+        const bool grew = readAvailableFromActiveFile(false);
+        if (!grew && (activeOffset > 0) && (myOptions.idleFileTimeoutMs > 0)) {
+          const auto elapsed = std::chrono::steady_clock::now() - lastGrowthTime;
+          if (elapsed >= std::chrono::milliseconds(myOptions.idleFileTimeoutMs)) {
+            fLogInfo("rLDMStreamReader: Active file '{}' idle for {} ms, finalizing",
+              activeFile, myOptions.idleFileTimeoutMs);
+            readAvailableFromActiveFile(true);
+          }
+        }
         break;
       }
     }
 
-    if (myProcessedFiles.size() > 10000) {
-      for (auto it = myProcessedFiles.begin(); it != myProcessedFiles.end();) {
-        std::error_code ec;
-        if (!fs::exists(*it, ec)) {
-          it = myProcessedFiles.erase(it);
-        } else {
-          ++it;
-        }
-      }
-    }
+    pruneProcessedFiles(false);
 
     if (stopRequested && stopRequested->load()) {
       break;

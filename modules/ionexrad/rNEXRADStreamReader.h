@@ -50,6 +50,7 @@ struct NEXRADStreamOptions {
   bool        writeMSG3           = false; ///< -MSG3: Output Message3 information
   float       alignmentResolution = -1.0f; ///< -A: Alignment azimuthal resolution in degrees
   int         pollIntervalMs      = 500;   ///< Polling interval in milliseconds for directory monitoring
+  int         idleFileTimeoutMs   = 30000; ///< Idle timeout in ms before finalizing an active real-time file
 };
 
 /**
@@ -191,9 +192,11 @@ public:
     const std::string                            & outputDir,
     bool                                         flatDir             = false,
     bool                                         uncompressed        = false,
-    float                                        alignmentResolution = -1.0f)
+    float                                        alignmentResolution = -1.0f,
+    std::shared_ptr<RecordNotifierType>          explicitNotifier = nullptr)
   {
-    return NEXRADDecoder::writeSweepToNetcdf(sweepOutputs, outputDir, flatDir, uncompressed, alignmentResolution);
+    return NEXRADDecoder::writeSweepToNetcdf(sweepOutputs, outputDir, flatDir, uncompressed, alignmentResolution,
+             std::move(explicitNotifier));
   }
 
 private:

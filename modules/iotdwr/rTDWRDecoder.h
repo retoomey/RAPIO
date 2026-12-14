@@ -246,6 +246,7 @@ struct TDWRLowPRFRadial {
 class TDWRAccumulator;
 class DataType;
 class RadialSet;
+class RecordNotifierType;
 
 /**
  * @class TDWRDecoder
@@ -320,7 +321,8 @@ public:
     const std::string                            & outputDir,
     bool                                         flatDir             = false,
     bool                                         uncompressed        = false,
-    float                                        alignmentResolution = -1.0f);
+    float                                        alignmentResolution = -1.0f,
+    std::shared_ptr<RecordNotifierType>          explicitNotifier = nullptr);
 
   /**
    * @brief Decodes 4-byte MessageHeader from buffer.

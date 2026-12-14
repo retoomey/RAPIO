@@ -48,13 +48,14 @@ NEXRADStreamReader::setOptions(const NEXRADStreamOptions& opts)
   // Configure transport reader
   LDMStreamOptions ldmOpts;
 
-  ldmOpts.inputDir       = myOptions.inputDir;
-  ldmOpts.pattern        = myOptions.pattern;
-  ldmOpts.killFiles      = myOptions.killFiles;
-  ldmOpts.readAll        = myOptions.readAll;
-  ldmOpts.onceOnly       = myOptions.onceOnly;
-  ldmOpts.pipedInput     = myOptions.pipedInput;
-  ldmOpts.pollIntervalMs = myOptions.pollIntervalMs;
+  ldmOpts.inputDir          = myOptions.inputDir;
+  ldmOpts.pattern           = myOptions.pattern;
+  ldmOpts.killFiles         = myOptions.killFiles;
+  ldmOpts.readAll           = myOptions.readAll;
+  ldmOpts.onceOnly          = myOptions.onceOnly;
+  ldmOpts.pipedInput        = myOptions.pipedInput;
+  ldmOpts.pollIntervalMs    = myOptions.pollIntervalMs;
+  ldmOpts.idleFileTimeoutMs = myOptions.idleFileTimeoutMs;
 
   myStreamReader.setOptions(ldmOpts);
   myStreamReader.setPayloadCallback([this](const std::vector<char>& payload) {

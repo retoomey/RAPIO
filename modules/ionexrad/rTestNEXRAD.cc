@@ -8,6 +8,9 @@
 #include "rIONEXRAD.h"
 #include <rDataFilter.h>
 #include <rRadialSet.h>
+#include <rRadialSetProjection.h>
+#include <rRadialSetIterator.h>
+#include <rConfigRadarInfo.h>
 #include <rDataTable.h>
 #include <rMultiDataType.h>
 #include <rIODataType.h>
@@ -212,10 +215,10 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_CORE_DECODING_AND_GEOMETRY)
   BOOST_CHECK_EQUAL(rs->getRadarName(), "KTLX");
   BOOST_CHECK_EQUAL(rs->getVCP(), 212);
   BOOST_CHECK_CLOSE(rs->getElevationDegs(), 0.5f, 0.01f);
-  BOOST_CHECK_CLOSE(rs->getDistanceToFirstGateM(), 2000.0, 0.01); // 2125 - 0.5 * 250
+  BOOST_CHECK_CLOSE(rs->getDistanceToFirstGateM(), 2125.0, 0.01);
   BOOST_CHECK_CLOSE(rs->getLocation().getLatitudeDeg(), 35.333f, 0.001f);
   BOOST_CHECK_CLOSE(rs->getLocation().getLongitudeDeg(), -97.278f, 0.001f);
-  BOOST_CHECK_CLOSE(rs->getLocation().getHeightKM(), 0.370f, 0.001f);
+  BOOST_CHECK_CLOSE(rs->getLocation().getHeightKM(), 0.390f, 0.001f);
 
   // Azimuth center offset: 0.0 - 0.5 * 0.5 = 359.75
   BOOST_CHECK_CLOSE(rs->getAzimuthRef()[0], 359.75f, 0.01f);
@@ -457,10 +460,19 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_LEGACY_MESSAGE1)
   BOOST_REQUIRE(NEXRADMessage1Radial::read(rawRadial.data(), rawRadial.size(), m1));
   NEXRADMessage31Radial m31 = m1.toMessage31Radial("KTLX");
 
-  BOOST_CHECK_EQUAL(m31.moments["REF"].dist_to_center_of_first_gate, 1500);
+  BOOST_CHECK_EQUAL(m31.moments["REF"].dist_to_center_of_first_gate, 1000);
   BOOST_CHECK_EQUAL(m31.moments["REF"].data[0], Constants::MissingData);
   BOOST_CHECK_EQUAL(m31.moments["REF"].data[1], Constants::RangeFolded);
   BOOST_CHECK_CLOSE(m31.moments["REF"].data[2], 0.0f, 0.01f);
+
+  NEXRADAccumulator acc;
+
+  acc.setRadarName("KTLX");
+  acc.setKeepCompletedRadialSets(true);
+  m31.radial_status = 2;
+  acc.processRadial(m31);
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  BOOST_CHECK_CLOSE(acc.getRadialSets()[0]->getDistanceToFirstGateM(), 1000.0, 0.01);
 }
 
 // 6. Metadata DataTables: Message 2 (RDAStatus), Message 3 (Performance), and HVAzNoise
@@ -495,20 +507,21 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
   for (int r = 0; r < 2; ++r) {
     NEXRADMessage31Radial rad;
     std::memcpy(rad.radar, "KTLX", 4);
-    rad.elevation_no                 = 1;
-    rad.elevation                    = 0.5f;
-    rad.azimuth                      = r * 90.0f;
-    rad.radial_status                = (r == 0) ? 0 : 2;
-    rad.radial_time_days             = 19498;
-    rad.radial_time_msecs            = 50730000 + r * 100;
-    rad.has_vol_block                = true;
-    rad.vol_block.site_lat           = 35.333f;
-    rad.vol_block.site_lon           = -97.278f;
-    rad.vol_block.site_ht            = 370;
-    rad.vol_block.zdr_calibration    = 0.45f;
-    rad.has_elev_block               = true;
-    rad.elev_block.waveform_type     = 1;
-    rad.has_rad_block                = true;
+    rad.elevation_no       = 1;
+    rad.elevation          = 0.5f;
+    rad.azimuth            = r * 90.0f;
+    rad.radial_status      = (r == 0) ? 0 : 2;
+    rad.radial_time_days   = 19498;
+    rad.radial_time_msecs  = 50730000 + r * 100;
+    rad.has_vol_block      = true;
+    rad.vol_block.site_lat = 35.333f;
+    rad.vol_block.site_lon = -97.278f;
+    rad.vol_block.site_ht  = 370;
+    rad.vol_block.feedhorn_ht_above_ground = 20;
+    rad.vol_block.zdr_calibration = 0.45f;
+    rad.has_elev_block = true;
+    rad.elev_block.waveform_type = 1;
+    rad.has_rad_block = true;
     rad.radial_block.hor_noise_level = -75.0f;
     rad.radial_block.ver_noise_level = -76.0f;
     NEXRADMessage31MomentBlock mb;
@@ -606,7 +619,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
     BOOST_REQUIRE_GT(IOURL::read(URL(hvanGzPath.string()), xmlBytes), 0);
     std::string xmlStr(xmlBytes.begin(), xmlBytes.end());
     BOOST_CHECK(xmlStr.find("<!DOCTYPE datatable>") != std::string::npos);
-    BOOST_CHECK(xmlStr.find("<length units=\"Meters\" value=\"370.000000\"/>") != std::string::npos);
+    BOOST_CHECK(xmlStr.find("<length units=\"Meters\" value=\"390.000000\"/>") != std::string::npos);
   }
 
   // Round-trip read HVAzNoiseTable directly via IODataType::read<DataTable>
@@ -619,7 +632,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
   BOOST_CHECK_EQUAL(hvanRead->getColumn("Azimuth").getUnits(), "degrees");
   BOOST_CHECK_CLOSE(hvanRead->getLocation().getLatitudeDeg(), 35.333f, 0.01f);
   BOOST_CHECK_CLOSE(hvanRead->getLocation().getLongitudeDeg(), -97.278f, 0.01f);
-  BOOST_CHECK_CLOSE(hvanRead->getLocation().getHeightKM(), 0.370f, 0.01f);
+  BOOST_CHECK_CLOSE(hvanRead->getLocation().getHeightKM(), 0.390f, 0.01f);
   {
     std::string sysZdrStr;
     BOOST_REQUIRE(hvanRead->getString("System_Zdr", sysZdrStr));
@@ -640,7 +653,7 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_METADATA_TABLES)
     BOOST_CHECK_EQUAL(obj->getTypeName(), "HVAzNoiseTable");
     BOOST_CHECK_EQUAL(obj->getRowCount(), 2u);
     BOOST_CHECK_EQUAL(obj->getColumn("Azimuth").getUnits(), "degrees");
-    BOOST_CHECK_CLOSE(obj->getLocation().getHeightKM(), 0.370f, 0.01f);
+    BOOST_CHECK_CLOSE(obj->getLocation().getHeightKM(), 0.390f, 0.01f);
     hist.disconnect();
   }
 
@@ -1021,6 +1034,790 @@ BOOST_AUTO_TEST_CASE(TEST_FML_RECORD_NOTIFIER_OUTPUT_FOLDER)
   explicitFamSlash.getOutputFolder(cfg4, outDir, idxLoc);
   BOOST_CHECK_EQUAL(outDir, "/tmp/KBYX/code_index.fam/");
   BOOST_CHECK_EQUAL(idxLoc, "/tmp/KBYX");
+}
+
+// 10. Uncompressed .ar2v reading (static IODataType::readBuffer and chunked NEXRADStreamReader)
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_UNCOMPRESSED_AR2V_STATIC_AND_STREAMING)
+{
+  std::vector<char> uncompAr2v;
+  const char * volHdr = "AR2V0006.00100000000KTLX";
+
+  uncompAr2v.insert(uncompAr2v.end(), volHdr, volHdr + 24);
+  auto r1 = createSyntheticM31RadialBytes(0.0f, 0.5f, 3, 4, 1, 43200000);
+  auto r2 = createSyntheticM31RadialBytes(0.5f, 0.5f, 2, 4, 2, 43200100);
+
+  uncompAr2v.insert(uncompAr2v.end(), r1.begin(), r1.end());
+  uncompAr2v.insert(uncompAr2v.end(), r2.begin(), r2.end());
+
+  auto dt = IODataType::readBuffer<DataType>(uncompAr2v, "ar2v");
+
+  BOOST_REQUIRE(dt != nullptr);
+  auto multi = std::dynamic_pointer_cast<MultiDataType>(dt);
+  auto rs    = multi ? std::dynamic_pointer_cast<RadialSet>(multi->getDataType(0)) :
+    std::dynamic_pointer_cast<RadialSet>(dt);
+
+  BOOST_REQUIRE(rs != nullptr);
+  BOOST_CHECK_EQUAL(rs->getTypeName(), "Reflectivity");
+  BOOST_CHECK_EQUAL(rs->getNumRadials(), 2u);
+  BOOST_CHECK_CLOSE(rs->getDistanceToFirstGateM(), 2125.0, 0.01);
+  BOOST_CHECK_CLOSE(rs->getAzimuthRef()[0], 359.75f, 0.01f);
+  BOOST_CHECK_CLOSE(rs->getFloat2DRef().data()[2], 0.0f, 0.1f);
+  BOOST_CHECK_CLOSE(rs->getFloat2DRef().data()[3], 17.0f, 0.1f);
+
+  for (size_t chunkSize : { size_t{ 17 }, size_t{ 13 } }) {
+    NEXRADStreamOptions opts;
+    opts.radarName = "KTLX";
+    NEXRADStreamReader streamReader(opts);
+    std::vector<std::shared_ptr<RadialSet> > streamedSets;
+    streamReader.setSweepCallback([&](const std::vector<std::shared_ptr<DataType> >& sweep) {
+      for (const auto& item : sweep) {
+        if (auto srs = std::dynamic_pointer_cast<RadialSet>(item)) {
+          streamedSets.push_back(srs);
+        }
+      }
+    });
+
+    for (size_t off = 0; off < uncompAr2v.size(); off += chunkSize) {
+      streamReader.pushBytes(uncompAr2v.data() + off, std::min<size_t>(chunkSize, uncompAr2v.size() - off));
+    }
+    streamReader.flush();
+
+    BOOST_REQUIRE_EQUAL(streamedSets.size(), 1u);
+    BOOST_CHECK_EQUAL(streamedSets[0]->getTypeName(), "Reflectivity");
+    BOOST_CHECK_EQUAL(streamedSets[0]->getNumRadials(), 2u);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getDistanceToFirstGateM(), 2125.0, 0.01);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getAzimuthRef()[0], 359.75f, 0.01f);
+  }
+
+  // Verify ORDA redundant channel IDs (9 and 10) and 25 bytes of 0x00 padding before CTM header pushed 1 byte at a time
+  BOOST_CHECK(isValidNEXRADChannelId(0));
+  BOOST_CHECK(isValidNEXRADChannelId(1));
+  BOOST_CHECK(isValidNEXRADChannelId(2));
+  BOOST_CHECK(isValidNEXRADChannelId(8));
+  BOOST_CHECK(isValidNEXRADChannelId(9));
+  BOOST_CHECK(isValidNEXRADChannelId(10));
+  BOOST_CHECK(!isValidNEXRADChannelId(3));
+  BOOST_CHECK(!isValidNEXRADChannelId(7));
+  BOOST_CHECK(!isValidNEXRADChannelId(11));
+  BOOST_CHECK(!isValidNEXRADChannelId(255));
+
+  r1[14] = 9;  // ORDA redundant channel 1 (bit 3 | bit 0)
+  r2[14] = 10; // ORDA redundant channel 2 (bit 3 | bit 1)
+
+  std::vector<char> redundantAr2v;
+
+  redundantAr2v.insert(redundantAr2v.end(), volHdr, volHdr + 24);
+  redundantAr2v.insert(redundantAr2v.end(), r1.begin(), r1.end());
+  redundantAr2v.insert(redundantAr2v.end(), r2.begin(), r2.end());
+
+  auto dtRedundant = IODataType::readBuffer<DataType>(redundantAr2v, "ar2v");
+
+  BOOST_REQUIRE(dtRedundant != nullptr);
+  auto multiRed = std::dynamic_pointer_cast<MultiDataType>(dtRedundant);
+  auto rsRed    = multiRed ? std::dynamic_pointer_cast<RadialSet>(multiRed->getDataType(0)) :
+    std::dynamic_pointer_cast<RadialSet>(dtRedundant);
+
+  BOOST_REQUIRE(rsRed != nullptr);
+  BOOST_CHECK_EQUAL(rsRed->getTypeName(), "Reflectivity");
+  BOOST_CHECK_EQUAL(rsRed->getNumRadials(), 2u);
+  BOOST_CHECK_CLOSE(rsRed->getDistanceToFirstGateM(), 2125.0, 0.01);
+
+  std::vector<char> paddedUncompAr2v;
+
+  paddedUncompAr2v.insert(paddedUncompAr2v.end(), volHdr, volHdr + 24);
+  paddedUncompAr2v.insert(paddedUncompAr2v.end(), 25, 0); // 25 bytes of LDM null-padding
+  paddedUncompAr2v.insert(paddedUncompAr2v.end(), r1.begin(), r1.end());
+  paddedUncompAr2v.insert(paddedUncompAr2v.end(), r2.begin(), r2.end());
+
+  {
+    NEXRADStreamOptions opts;
+    opts.radarName = "KTLX";
+    NEXRADStreamReader streamReader(opts);
+    std::vector<std::shared_ptr<RadialSet> > streamedSets;
+    streamReader.setSweepCallback([&](const std::vector<std::shared_ptr<DataType> >& sweep) {
+      for (const auto& item : sweep) {
+        if (auto srs = std::dynamic_pointer_cast<RadialSet>(item)) {
+          streamedSets.push_back(srs);
+        }
+      }
+    });
+
+    for (size_t off = 0; off < paddedUncompAr2v.size(); ++off) {
+      streamReader.pushBytes(paddedUncompAr2v.data() + off, 1);
+    }
+    streamReader.flush();
+
+    BOOST_REQUIRE_EQUAL(streamedSets.size(), 1u);
+    BOOST_CHECK_EQUAL(streamedSets[0]->getTypeName(), "Reflectivity");
+    BOOST_CHECK_EQUAL(streamedSets[0]->getNumRadials(), 2u);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getDistanceToFirstGateM(), 2125.0, 0.01);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getAzimuthRef()[0], 359.75f, 0.01f);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getFloat2DRef().data()[2], 0.0f, 0.1f);
+    BOOST_CHECK_CLOSE(streamedSets[0]->getFloat2DRef().data()[3], 17.0f, 0.1f);
+  }
+
+  {
+    NEXRADDecoder decoder;
+    decoder.setRadarName("KTLX");
+    std::vector<std::shared_ptr<RadialSet> > decodedSets;
+    decoder.setSweepCallback([&](const std::vector<std::shared_ptr<DataType> >& sweep) {
+      for (const auto& item : sweep) {
+        if (auto srs = std::dynamic_pointer_cast<RadialSet>(item)) {
+          decodedSets.push_back(srs);
+        }
+      }
+    });
+
+    for (size_t off = 0; off < paddedUncompAr2v.size(); ++off) {
+      decoder.processBuffer(paddedUncompAr2v.data() + off, 1);
+    }
+    decoder.flush();
+
+    BOOST_REQUIRE_EQUAL(decodedSets.size(), 1u);
+    BOOST_CHECK_EQUAL(decodedSets[0]->getTypeName(), "Reflectivity");
+    BOOST_CHECK_EQUAL(decodedSets[0]->getNumRadials(), 2u);
+    BOOST_CHECK_CLOSE(decodedSets[0]->getDistanceToFirstGateM(), 2125.0, 0.01);
+    BOOST_CHECK_CLOSE(decodedSets[0]->getAzimuthRef()[0], 359.75f, 0.01f);
+    BOOST_CHECK_CLOSE(decodedSets[0]->getFloat2DRef().data()[2], 0.0f, 0.1f);
+    BOOST_CHECK_CLOSE(decodedSets[0]->getFloat2DRef().data()[3], 17.0f, 0.1f);
+  }
+}
+
+// 11. ZDR Bias Estimate Weighted Mean unsigned 16-bit scaling (ICD 2620002 Table XVII-B)
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_ZDR_BIAS_WEIGHTED_MEAN_SCALING)
+{
+  auto makeZdrBiasRadial = [](uint16_t rawBias) {
+      std::vector<char> buf;
+
+      for (int i = 0; i < 6; ++i) {
+        writeBE16(buf, 0); // 12-byte CTM
+      }
+      size_t msgHdrPos = buf.size();
+
+      writeBE16(buf, 0);
+      buf.push_back(0);  // channel_id
+      buf.push_back(31); // message_type = 31
+      writeBE16(buf, 1);
+      writeBE16(buf, 18765);
+      writeBE32(buf, 43200000);
+      writeBE16(buf, 1);
+      writeBE16(buf, 1);
+
+      size_t m31Start = buf.size();
+
+      buf.insert(buf.end(), { 'K', 'T', 'L', 'X' });
+      writeBE32(buf, 43200000);
+      writeBE16(buf, 18765);
+      writeBE16(buf, 1);
+      writeBEFloat(buf, 0.0f);
+      buf.push_back(0);
+      buf.push_back(0);
+      writeBE16(buf, 0);
+      buf.push_back(1);
+      buf.push_back(3); // startOfVolume
+      buf.push_back(1);
+      buf.push_back(0);
+      writeBEFloat(buf, 0.5f);
+      buf.push_back(0);
+      buf.push_back(0);
+      writeBE16(buf, 4);
+
+      size_t ptrsPos = buf.size();
+
+      for (int i = 0; i < 4; ++i) {
+        writeBE32(buf, 0);
+      }
+
+      int32_t volOffset = static_cast<int32_t>(buf.size() - m31Start);
+
+      buf.insert(buf.end(), { 'R', 'V', 'O', 'L' });
+      writeBE16(buf, 46); // Build 20+ VOL block with ZDR bias
+      buf.push_back(3);   // major_version = 3
+      buf.push_back(0);   // minor_version = 0
+      writeBEFloat(buf, 35.333f);
+      writeBEFloat(buf, -97.278f);
+      writeBE16(buf, 370);
+      writeBE16(buf, 20);
+      writeBEFloat(buf, 0.0f);
+      writeBEFloat(buf, 450.0f);
+      writeBEFloat(buf, 450.0f);
+      writeBEFloat(buf, 0.0f);
+      writeBEFloat(buf, 0.0f);
+      writeBE16(buf, 212);
+      writeBE16(buf, 0);
+      writeBE16(buf, rawBias);
+
+      int32_t elvOffset = static_cast<int32_t>(buf.size() - m31Start);
+
+      buf.insert(buf.end(), { 'R', 'E', 'L', 'V' });
+      writeBE16(buf, 12);
+      writeBE16(buf, 0);
+      writeBEFloat(buf, 0.0f);
+
+      int32_t radOffset = static_cast<int32_t>(buf.size() - m31Start);
+
+      buf.insert(buf.end(), { 'R', 'R', 'A', 'D' });
+      writeBE16(buf, 20);
+      writeBE16(buf, 0);
+      writeBEFloat(buf, -80.0f);
+      writeBEFloat(buf, -80.0f);
+      writeBE16(buf, 3000);
+      writeBE16(buf, 0);
+
+      int32_t zdrOffset = static_cast<int32_t>(buf.size() - m31Start);
+
+      buf.insert(buf.end(), { 'D', 'Z', 'D', 'R' });
+      writeBE32(buf, 0);
+      writeBE16(buf, 2);
+      writeBE16(buf, 2125);
+      writeBE16(buf, 250);
+      writeBE16(buf, 0);
+      writeBE16(buf, 0);
+      buf.push_back(0);
+      buf.push_back(8); // 8-bit ZDR moment block with scale=16, offset=128
+      writeBEFloat(buf, 16.0f);
+      writeBEFloat(buf, 128.0f);
+      buf.push_back(static_cast<char>(128));
+      buf.push_back(static_cast<char>(144));
+
+      uint32_t beVol = htobe32(volOffset), beElv = htobe32(elvOffset);
+      uint32_t beRad = htobe32(radOffset), beZdr = htobe32(zdrOffset);
+
+      std::memcpy(&buf[ptrsPos + 0], &beVol, 4);
+      std::memcpy(&buf[ptrsPos + 4], &beElv, 4);
+      std::memcpy(&buf[ptrsPos + 8], &beRad, 4);
+      std::memcpy(&buf[ptrsPos + 12], &beZdr, 4);
+
+      uint16_t beHalfwords = htobe16(static_cast<uint16_t>((buf.size() - msgHdrPos) / 2));
+
+      std::memcpy(&buf[msgHdrPos], &beHalfwords, 2);
+      return buf;
+    };
+
+  std::vector<char> rawBytes = makeZdrBiasRadial(434);
+  NEXRADMessage31Radial rad;
+
+  BOOST_REQUIRE(NEXRADMessage31Radial::read(rawBytes.data(), rawBytes.size(), rad));
+  BOOST_CHECK_EQUAL(rad.vol_block.major_version, 3);
+  BOOST_CHECK_EQUAL(rad.vol_block.zdr_bias_estimate_weighted_mean, 434u);
+
+  NEXRADAccumulator acc;
+
+  acc.setRadarName("KTLX");
+  acc.setKeepCompletedRadialSets(true);
+  acc.processRadial(rad);
+  rad.radial_status = 2;
+  acc.processRadial(rad);
+
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  std::string biasStr;
+
+  BOOST_REQUIRE(acc.getRadialSets()[0]->getString("ZDR_Bias_Estimate_Weighted_Mean", biasStr));
+  BOOST_CHECK_EQUAL(biasStr, "0.500000");
+
+  // Also verify rawBias == 0 -> DataUnavailable and rawBias == 1 -> RangeFolded
+  acc.reset();
+  acc.setRadarName("KTLX");
+  acc.setKeepCompletedRadialSets(true);
+  rad.radial_status = 3;
+  rad.vol_block.zdr_bias_estimate_weighted_mean = 0;
+  acc.processRadial(rad);
+  rad.radial_status = 2;
+  acc.processRadial(rad);
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  BOOST_REQUIRE(acc.getRadialSets()[0]->getString("ZDR_Bias_Estimate_Weighted_Mean", biasStr));
+  BOOST_CHECK_EQUAL(biasStr, std::to_string(static_cast<double>(Constants::DataUnavailable)));
+
+  acc.reset();
+  acc.setRadarName("KTLX");
+  acc.setKeepCompletedRadialSets(true);
+  rad.radial_status = 3;
+  rad.vol_block.zdr_bias_estimate_weighted_mean = 1;
+  acc.processRadial(rad);
+  rad.radial_status = 2;
+  acc.processRadial(rad);
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  BOOST_REQUIRE(acc.getRadialSets()[0]->getString("ZDR_Bias_Estimate_Weighted_Mean", biasStr));
+  BOOST_CHECK_EQUAL(biasStr, std::to_string(static_cast<double>(Constants::RangeFolded)));
+}
+
+// 12. VCP invalidation across volume boundary when VCP changes without a new Message 5
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_VCP_INVALIDATION_ACROSS_VOLUME)
+{
+  NEXRADAccumulator acc;
+
+  acc.setRadarName("KTLX");
+  acc.setSeparateSAILS(true);
+  acc.setKeepCompletedRadialSets(true);
+
+  NEXRADMessage5VCP vcp;
+
+  vcp.pattern_number        = 212;
+  vcp.vcp_supplemental_data = HW10_SAILS_VCP;
+  NEXRADMessage5VCP::VCPElevation cut1;
+
+  cut1.elevation_angle = 88; // ~0.5 deg
+  cut1.waveform_type   = 1;
+  cut1.sector1_spare   = HWE15_SAILS_CUT;
+  vcp.elevations.push_back(cut1);
+  acc.setVCP(vcp);
+  BOOST_CHECK(acc.haveVCP());
+
+  NEXRADMessage31MomentBlock mb;
+
+  mb.num_gates = 2;
+  mb.dist_to_center_of_first_gate = 2125;
+  mb.range_sample_interval        = 250;
+  mb.data.assign(2, 20.0f);
+
+  // Volume 1: VCP 212
+  NEXRADMessage31Radial r1;
+
+  std::memcpy(r1.radar, "KTLX", 4);
+  r1.elevation_no   = 1;
+  r1.elevation      = 0.5f;
+  r1.radial_status  = 3;
+  r1.has_vol_block  = true;
+  r1.vol_block.vcp  = 212;
+  r1.has_elev_block = true;
+  r1.moments["REF"] = mb;
+  acc.processRadial(r1);
+  r1.radial_status = 4;
+  acc.processRadial(r1);
+
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  BOOST_CHECK_EQUAL(acc.getRadialSets()[0]->getTypeName(), "Reflectivity_EXTRA");
+
+  // Volume 2: VCP switches to 35 without a new Message 5; stale VCP 212 must be cleared
+  NEXRADMessage31Radial r2;
+
+  std::memcpy(r2.radar, "KTLX", 4);
+  r2.elevation_no   = 1;
+  r2.elevation      = 0.9f;
+  r2.radial_status  = 3;
+  r2.has_vol_block  = true;
+  r2.vol_block.vcp  = 35;
+  r2.has_elev_block = true;
+  r2.elev_block.sector1_spare = 0;
+  r2.moments["REF"] = mb;
+  acc.processRadial(r2);
+  BOOST_CHECK(!acc.haveVCP());
+  r2.radial_status = 2;
+  acc.processRadial(r2);
+
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 2u);
+  BOOST_CHECK_EQUAL(acc.getRadialSets()[1]->getTypeName(), "Reflectivity");
+  BOOST_CHECK_EQUAL(acc.getRadialSets()[1]->getVCP(), 35);
+  BOOST_CHECK_CLOSE(acc.getRadialSets()[1]->getElevationDegs(), 0.9f, 0.01f);
+  std::string sailsCutStr;
+
+  BOOST_REQUIRE(acc.getRadialSets()[1]->getString("SAILS_CUT", sailsCutStr));
+  BOOST_CHECK_EQUAL(sailsCutStr, "false");
+
+  // setVolumeStartTime must also clear stale VCP
+  acc.setVCP(vcp);
+  BOOST_CHECK(acc.haveVCP());
+  acc.setVolumeStartTime(Time());
+  BOOST_CHECK(!acc.haveVCP());
+}
+
+// 13. Idle active-file finalization during real-time directory tailing in rLDMStreamReader
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_IDLE_ACTIVE_FILE_FINALIZATION)
+{
+  namespace fs = std::filesystem;
+  fs::path tempInDir  = fs::temp_directory_path() / "test_nexrad_idle_in";
+  fs::path tempOutDir = fs::temp_directory_path() / "test_nexrad_idle_out";
+
+  fs::remove_all(tempInDir);
+  fs::remove_all(tempOutDir);
+  fs::create_directories(tempInDir);
+  fs::create_directories(tempOutDir);
+
+  // Build an incomplete sweep file (only radial_status = 0, no endOfElev/endOfVolume)
+  std::vector<char> uncompressed = createSyntheticM31RadialBytes(0.0f, 0.5f, 0, 4, 1, 43200000);
+  BZIP2DataFilter bzFilter;
+  std::vector<char> compressed;
+
+  bzFilter.reverse(uncompressed, compressed);
+
+  std::vector<char> ldmFileBytes;
+  const char * volHdr = "AR2V0001.00100000000KTLX";
+
+  ldmFileBytes.insert(ldmFileBytes.end(), volHdr, volHdr + 24);
+  writeBE32(ldmFileBytes, static_cast<uint32_t>(compressed.size()));
+  ldmFileBytes.insert(ldmFileBytes.end(), compressed.begin(), compressed.end());
+
+  const fs::path singleFile = tempInDir / "20261213010000.ldm";
+  {
+    std::ofstream ofs(singleFile.string(), std::ios::binary);
+    ofs.write(ldmFileBytes.data(), static_cast<std::streamsize>(ldmFileBytes.size()));
+  }
+
+  NEXRADStreamOptions opts;
+
+  opts.inputDir          = tempInDir.string();
+  opts.outputDir         = tempOutDir.string();
+  opts.radarName         = "KTLX";
+  opts.onceOnly          = false;
+  opts.readAll           = false;
+  opts.killFiles         = true;
+  opts.pollIntervalMs    = 50;
+  opts.idleFileTimeoutMs = 150;
+
+  NEXRADStreamReader streamReader(opts);
+  std::atomic<bool> stopFlag{ false };
+  std::atomic<size_t> sweepCount{ 0 };
+
+  streamReader.setSweepCallback([&](const std::vector<std::shared_ptr<DataType> >&) {
+    sweepCount.fetch_add(1);
+  });
+
+  std::thread readerThread([&]() {
+    streamReader.listenDirectory(&stopFlag);
+    });
+
+  for (int waitedMs = 0; (waitedMs < 3000) && ((sweepCount.load() < 1) || fs::exists(singleFile)); waitedMs += 25) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(25));
+  }
+
+  BOOST_CHECK_EQUAL(sweepCount.load(), 1u);
+  BOOST_CHECK(!fs::exists(singleFile));
+
+  stopFlag.store(true);
+  readerThread.join();
+
+  fs::remove_all(tempInDir);
+  fs::remove_all(tempOutDir);
+}
+
+// 14. Radar height with feedhorn_ht_above_ground + ConfigRadarInfo priority
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_RADAR_LOCATION_PRIORITY_AND_FEEDHORN_HEIGHT)
+{
+  NEXRADMessage31MomentBlock mb;
+
+  mb.num_gates = 2;
+  mb.dist_to_center_of_first_gate = 2125;
+  mb.range_sample_interval        = 250;
+  mb.data.assign(2, 15.0f);
+
+  // A. Unknown radar ("ZZZZ") falls back to VOL block and adds site_ht + feedhorn_ht_above_ground
+  {
+    NEXRADAccumulator acc;
+    acc.setRadarName("ZZZZ");
+    acc.setKeepCompletedRadialSets(true);
+
+    NEXRADMessage31Radial rad;
+    std::memcpy(rad.radar, "ZZZZ", 4);
+    rad.elevation_no       = 1;
+    rad.elevation          = 0.5f;
+    rad.azimuth            = 0.25f;
+    rad.az_spacing         = 1;
+    rad.radial_status      = 3;
+    rad.has_vol_block      = true;
+    rad.vol_block.site_lat = 24.5969f;
+    rad.vol_block.site_lon = -81.7033f;
+    rad.vol_block.site_ht  = 2;
+    rad.vol_block.feedhorn_ht_above_ground = 25;
+    rad.moments["REF"] = mb;
+    acc.processRadial(rad);
+    rad.azimuth       = 0.75f;
+    rad.radial_status = 2;
+    acc.processRadial(rad);
+
+    BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+    auto rs = acc.getRadialSets()[0];
+    BOOST_CHECK_CLOSE(rs->getLocation().getLatitudeDeg(), 24.5969, 0.001);
+    BOOST_CHECK_CLOSE(rs->getLocation().getLongitudeDeg(), -81.7033, 0.001);
+    BOOST_CHECK_CLOSE(rs->getLocation().getHeightKM(), 0.027, 0.01);
+
+    rs->updateGlobalAttributes("RadialSet");
+    double htMeters = 0.0;
+    BOOST_REQUIRE(rs->getDouble(Constants::Height, htMeters));
+    BOOST_CHECK_CLOSE(htMeters, 27.0, 0.01);
+  }
+
+  // B. Known radar in ConfigRadarInfo ("KBYX") prioritizes radarinfo.xml over VOL block
+  if (ConfigRadarInfo::haveRadar("KBYX")) {
+    NEXRADAccumulator acc;
+    acc.setRadarName("KBYX");
+    acc.setKeepCompletedRadialSets(true);
+
+    NEXRADMessage31Radial rad;
+    std::memcpy(rad.radar, "KBYX", 4);
+    rad.elevation_no       = 1;
+    rad.elevation          = 0.5f;
+    rad.azimuth            = 0.25f;
+    rad.az_spacing         = 1;
+    rad.radial_status      = 3;
+    rad.has_vol_block      = true;
+    rad.vol_block.site_lat = 10.0f;
+    rad.vol_block.site_lon = 10.0f;
+    rad.vol_block.site_ht  = 100;
+    rad.vol_block.feedhorn_ht_above_ground = 5;
+    rad.moments["REF"] = mb;
+    acc.processRadial(rad);
+    rad.azimuth       = 0.75f;
+    rad.radial_status = 2;
+    acc.processRadial(rad);
+
+    BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+    auto rs         = acc.getRadialSets()[0];
+    LLH expectedLoc = ConfigRadarInfo::getLocation("KBYX");
+    BOOST_CHECK_CLOSE(rs->getLocation().getLatitudeDeg(), expectedLoc.getLatitudeDeg(), 0.001);
+    BOOST_CHECK_CLOSE(rs->getLocation().getLongitudeDeg(), expectedLoc.getLongitudeDeg(), 0.001);
+    BOOST_CHECK_CLOSE(rs->getLocation().getHeightKM(), expectedLoc.getHeightKM(), 0.01);
+  }
+}
+
+// 15. RangeToFirstGate parity and BeamWidth vs AzimuthalSpacing separation
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_RANGE_TO_FIRST_GATE_AND_BEAMWIDTH_VS_AZSPACING)
+{
+  NEXRADAccumulator acc;
+
+  acc.setRadarName("ZZZZ");
+  acc.setKeepCompletedRadialSets(true);
+
+  NEXRADMessage31MomentBlock mb;
+
+  mb.num_gates = 2;
+  mb.dist_to_center_of_first_gate = 2125;
+  mb.range_sample_interval        = 250;
+  mb.data.assign(2, 20.0f);
+
+  NEXRADMessage31Radial r0;
+
+  std::memcpy(r0.radar, "ZZZZ", 4);
+  r0.elevation_no       = 1;
+  r0.elevation          = 0.5f;
+  r0.azimuth            = 0.25f;
+  r0.az_spacing         = 1; // 0.5 deg super-res
+  r0.radial_status      = 3;
+  r0.has_vol_block      = true;
+  r0.vol_block.site_lat = 35.333f;
+  r0.vol_block.site_lon = -97.278f;
+  r0.vol_block.site_ht  = 370;
+  r0.vol_block.feedhorn_ht_above_ground = 20;
+  r0.moments["REF"] = mb;
+
+  NEXRADMessage31Radial r1 = r0;
+
+  r1.azimuth       = 0.75f;
+  r1.radial_status = 2;
+
+  acc.processRadial(r0);
+  acc.processRadial(r1);
+
+  BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+  auto rs = acc.getRadialSets()[0];
+
+  BOOST_CHECK_CLOSE(rs->getDistanceToFirstGateM(), 2125.0, 0.01);
+
+  auto bwPtr   = rs->getFloat1DPtr(RadialSet::BeamWidth);
+  auto azSpPtr = rs->getFloat1DPtr(RadialSet::AzimuthalSpacing);
+
+  BOOST_REQUIRE(bwPtr != nullptr);
+  BOOST_REQUIRE(azSpPtr != nullptr);
+  BOOST_CHECK_CLOSE((*bwPtr)[0], 1.0f, 0.01f);
+  BOOST_CHECK_CLOSE((*bwPtr)[1], 1.0f, 0.01f);
+  BOOST_CHECK_CLOSE((*azSpPtr)[0], 0.5f, 0.01f);
+  BOOST_CHECK_CLOSE((*azSpPtr)[1], 0.5f, 0.01f);
+
+  auto spVec = rs->getAzimuthSpacingVector();
+
+  BOOST_REQUIRE(spVec != nullptr);
+  BOOST_CHECK_CLOSE(spVec->ref()[0], 0.5f, 0.01f);
+
+  auto proj = std::dynamic_pointer_cast<RadialSetProjection>(rs->getProjection());
+
+  BOOST_REQUIRE(proj != nullptr);
+  int radialNo = -1;
+  int gateNo   = -1;
+
+  BOOST_CHECK(proj->AzRangeToRadialGate(0.25, 2.2, radialNo, gateNo));
+  BOOST_CHECK_EQUAL(radialNo, 0);
+  BOOST_CHECK_EQUAL(gateNo, 0);
+
+  BOOST_CHECK(proj->AzRangeToRadialGate(0.75, 2.2, radialNo, gateNo));
+  BOOST_CHECK_EQUAL(radialNo, 1);
+  BOOST_CHECK_EQUAL(gateNo, 0);
+
+  // Radial 1 covers [0.5, 1.0) deg, not smeared to 1.5 deg by BeamWidth = 1.0
+  BOOST_CHECK(!proj->AzRangeToRadialGate(1.25, 2.2, radialNo, gateNo));
+
+  struct IteratorRecorder : public RadialSetCallback {
+    std::vector<float> beamWidths;
+    std::vector<float> centerAzs;
+    void
+    handleGate(RadialSetIterator * it) override
+    {
+      if (it->getCurrentGate() == 0) {
+        beamWidths.push_back(it->getBeamWidthDegs());
+        centerAzs.push_back(it->getCenterAzimuthDegs());
+      }
+    }
+  };
+
+  RadialSetIterator iter(*rs);
+  IteratorRecorder rec;
+
+  iter.iterateRadialGates(rec);
+  BOOST_REQUIRE_EQUAL(rec.beamWidths.size(), 2u);
+  BOOST_CHECK_CLOSE(rec.beamWidths[0], 1.0f, 0.01f);
+  BOOST_CHECK_CLOSE(rec.beamWidths[1], 1.0f, 0.01f);
+  BOOST_CHECK_CLOSE(rec.centerAzs[0], 0.25f, 0.01f);
+  BOOST_CHECK_CLOSE(rec.centerAzs[1], 0.75f, 0.01f);
+}
+
+// 16. Mutually exclusive Global vs Array Nyquist modes + clean attributes NetCDF round-trip
+BOOST_AUTO_TEST_CASE(TEST_NEXRAD_NYQUIST_MODES_AND_CLEAN_ATTRIBUTES_ROUNDTRIP)
+{
+  namespace fs = std::filesystem;
+
+  NEXRADMessage31MomentBlock mb;
+
+  mb.num_gates = 2;
+  mb.dist_to_center_of_first_gate = 2125;
+  mb.range_sample_interval        = 250;
+  mb.data.assign(2, 10.0f);
+
+  NEXRADMessage31Radial r0;
+
+  std::memcpy(r0.radar, "ZZZZ", 4);
+  r0.elevation_no       = 1;
+  r0.elevation          = 0.5f;
+  r0.azimuth            = 0.25f;
+  r0.az_spacing         = 1;
+  r0.radial_status      = 3;
+  r0.has_vol_block      = true;
+  r0.vol_block.site_lat = 24.5969f;
+  r0.vol_block.site_lon = -81.7033f;
+  r0.vol_block.site_ht  = 2;
+  r0.vol_block.feedhorn_ht_above_ground = 25;
+  r0.has_elev_block = true;
+  r0.elev_block.dbz0_calibration_constant = -42.5f;
+  r0.has_rad_block = true;
+  r0.radial_block.nyquist_vel = 890; // 8.9 m/s
+  r0.moments["VEL"] = mb;
+
+  // A. Uniform Nyquist sweep -> Global Nyquist_Vel attribute only, no 1D NyquistVelocity array
+  {
+    NEXRADAccumulator acc;
+    acc.setRadarName("ZZZZ");
+    acc.setKeepCompletedRadialSets(true);
+
+    NEXRADMessage31Radial r1 = r0;
+    r1.azimuth       = 0.75f;
+    r1.radial_status = 2;
+
+    acc.processRadial(r0);
+    acc.processRadial(r1);
+
+    BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+    auto rs = acc.getRadialSets()[0];
+
+    BOOST_CHECK(!rs->haveNyquistArray());
+    BOOST_CHECK_CLOSE(rs->getGlobalNyquistVelocity(), 8.9f, 0.01f);
+
+    std::string attrVal;
+    BOOST_REQUIRE(rs->getGlobalAttributes()->getString("Nyquist_Vel-value", attrVal));
+    BOOST_CHECK_CLOSE(std::stof(attrVal), 8.9f, 0.01f);
+    BOOST_REQUIRE(rs->getGlobalAttributes()->getString("Nyquist_Vel-unit", attrVal));
+    BOOST_CHECK_EQUAL(attrVal, "MetersPerSecond");
+
+    std::string dummy;
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("C", dummy));
+    BOOST_REQUIRE(rs->getGlobalAttributes()->getString("C-value", attrVal));
+    BOOST_CHECK_CLOSE(std::stof(attrVal), 42.5f, 0.01f);
+    BOOST_CHECK(rs->getString("C", attrVal));
+
+    const fs::path tempPath = fs::temp_directory_path() / "test_nexrad_nyquist_uniform_roundtrip.netcdf";
+    fs::remove(tempPath);
+
+    IOConfig writeCfg;
+    writeCfg.set("filepathmode", "direct");
+    writeCfg.set("outputfolder", tempPath.string());
+    writeCfg.set("compress", "false");
+    writeCfg.set("compression", "");
+
+    std::vector<Record> recs;
+    BOOST_REQUIRE(IODataType::write(rs, tempPath.string(), recs, "netcdf", writeCfg));
+    BOOST_REQUIRE(fs::exists(tempPath));
+
+    auto rsRead = IODataType::read<RadialSet>(tempPath.string(), "netcdf");
+    BOOST_REQUIRE(rsRead != nullptr);
+    BOOST_CHECK(!rsRead->haveNyquistArray());
+    BOOST_CHECK_CLOSE(rsRead->getGlobalNyquistVelocity(), 8.9f, 0.01f);
+    BOOST_REQUIRE(rsRead->getGlobalAttributes()->getString("Nyquist_Vel-value", attrVal));
+    BOOST_CHECK_CLOSE(std::stof(attrVal), 8.9f, 0.01f);
+    BOOST_CHECK(!rsRead->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
+    BOOST_CHECK(!rsRead->getGlobalAttributes()->getString("C", dummy));
+    BOOST_REQUIRE(rsRead->getGlobalAttributes()->getString("C-value", attrVal));
+    BOOST_CHECK_CLOSE(std::stof(attrVal), 42.5f, 0.01f);
+
+    auto readBwPtr   = rsRead->getFloat1DPtr(RadialSet::BeamWidth);
+    auto readAzSpPtr = rsRead->getFloat1DPtr(RadialSet::AzimuthalSpacing);
+    BOOST_REQUIRE(readBwPtr != nullptr);
+    BOOST_REQUIRE(readAzSpPtr != nullptr);
+    BOOST_CHECK_CLOSE((*readBwPtr)[0], 1.0f, 0.01f);
+    BOOST_CHECK_CLOSE((*readAzSpPtr)[0], 0.5f, 0.01f);
+    BOOST_CHECK_CLOSE(rsRead->getDistanceToFirstGateM(), 2125.0, 0.01);
+
+    fs::remove(tempPath);
+  }
+
+  // B. Varying Nyquist sweep -> 1D NyquistVelocity array only, global Nyquist_Vel scrubbed
+  {
+    NEXRADAccumulator acc;
+    acc.setRadarName("ZZZZ");
+    acc.setKeepCompletedRadialSets(true);
+
+    NEXRADMessage31Radial r1 = r0;
+    r1.azimuth       = 0.75f;
+    r1.radial_status = 2;
+    r1.radial_block.nyquist_vel = 1250; // 12.5 m/s
+
+    acc.processRadial(r0);
+    acc.processRadial(r1);
+
+    BOOST_REQUIRE_EQUAL(acc.getRadialSets().size(), 1u);
+    auto rs = acc.getRadialSets()[0];
+
+    BOOST_REQUIRE(rs->haveNyquistArray());
+    auto nyqPtr = rs->getFloat1DPtr(RadialSet::NyquistVelocity);
+    BOOST_REQUIRE(nyqPtr != nullptr);
+    BOOST_CHECK_CLOSE((*nyqPtr)[0], 8.9f, 0.01f);
+    BOOST_CHECK_CLOSE((*nyqPtr)[1], 12.5f, 0.01f);
+
+    std::string dummy;
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel-value", dummy));
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
+
+    const fs::path tempPath = fs::temp_directory_path() / "test_nexrad_nyquist_array_roundtrip.netcdf";
+    fs::remove(tempPath);
+
+    IOConfig writeCfg;
+    writeCfg.set("filepathmode", "direct");
+    writeCfg.set("outputfolder", tempPath.string());
+    writeCfg.set("compress", "false");
+    writeCfg.set("compression", "");
+
+    std::vector<Record> recs;
+    BOOST_REQUIRE(IODataType::write(rs, tempPath.string(), recs, "netcdf", writeCfg));
+    BOOST_REQUIRE(fs::exists(tempPath));
+
+    auto rsRead = IODataType::read<RadialSet>(tempPath.string(), "netcdf");
+    BOOST_REQUIRE(rsRead != nullptr);
+    BOOST_REQUIRE(rsRead->haveNyquistArray());
+    auto readNyqPtr = rsRead->getFloat1DPtr(RadialSet::NyquistVelocity);
+    BOOST_REQUIRE(readNyqPtr != nullptr);
+    BOOST_CHECK_CLOSE((*readNyqPtr)[0], 8.9f, 0.01f);
+    BOOST_CHECK_CLOSE((*readNyqPtr)[1], 12.5f, 0.01f);
+    BOOST_CHECK(!rsRead->getGlobalAttributes()->getString("Nyquist_Vel-value", dummy));
+    BOOST_CHECK(!rsRead->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
+
+    fs::remove(tempPath);
+  }
 }
 
 BOOST_AUTO_TEST_SUITE_END()

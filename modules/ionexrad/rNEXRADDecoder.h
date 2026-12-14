@@ -201,7 +201,7 @@ struct NEXRADMessage31VolumeBlock {
   float    phidp_initial    = 0.0f;             ///< Initial system differential phase (deg)
   int16_t  vcp = 0;                             ///< Volume Coverage Pattern number
   int16_t  processing_status = 0;               ///< Processing status flags
-  int16_t  zdr_bias_estimate_weighted_mean = 0; ///< ZDR bias estimate
+  uint16_t zdr_bias_estimate_weighted_mean = 0; ///< ZDR bias estimate
 };
 
 /**
@@ -908,6 +908,7 @@ class NEXRADAccumulator;
 
 class DataType;
 class RadialSet;
+class RecordNotifierType;
 
 /**
  * @class NEXRADDecoder
@@ -1000,7 +1001,8 @@ public:
     const std::string                            & outputDir,
     bool                                         flatDir             = false,
     bool                                         uncompressed        = false,
-    float                                        alignmentResolution = -1.0f);
+    float                                        alignmentResolution = -1.0f,
+    std::shared_ptr<RecordNotifierType>          explicitNotifier = nullptr);
 
 private:
   void

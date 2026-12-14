@@ -35,9 +35,15 @@ RadialSetMapper::RadialSetMapper(const RadialSet& source, const RadialSet& dest,
 
   if (num_radials > 0) {
     const auto * azimuths   = source.getFloat1DPtr(RadialSet::Azimuth);
-    const auto * azimuthsSP = source.getFloat1DPtr(RadialSet::BeamWidth);
-    const int maxSize       = static_cast<int>(myAzToRadialNum.size());
-    const int fullCircle    = myAccuracy360;
+    const auto * azimuthsSP = source.getFloat1DPtr(RadialSet::AzimuthalSpacing);
+    if (!azimuthsSP) {
+      azimuthsSP = source.getFloat1DPtr(RadialSet::AzimuthSpacing);
+    }
+    if (!azimuthsSP) {
+      azimuthsSP = source.getFloat1DPtr(RadialSet::BeamWidth);
+    }
+    const int maxSize    = static_cast<int>(myAzToRadialNum.size());
+    const int fullCircle = myAccuracy360;
 
     for (size_t i = 0; i < num_radials; ++i) {
       float az = (azimuths && i < azimuths->size()) ? (*azimuths)[i] : static_cast<float>(i * mySrcAzSpacing);
@@ -129,10 +135,17 @@ initToRadialSet(RadialSet& rs)
   myDistToLastGateM  = myDistToFirstGateM + (myNumGates * myGateWidthM);
 
   const auto * azimuths   = rs.getFloat1DPtr(RadialSet::Azimuth);
-  const auto * azimuthsSP = rs.getFloat1DPtr(RadialSet::BeamWidth);
-  const int maxSize       = int(myAzToRadialNum.size());
-  const int fullCircle    = 360 * myAccuracy;
-  float defaultBw         = (num_radials > 0) ? (360.0f / num_radials) : 1.0f;
+  const auto * azimuthsSP = rs.getFloat1DPtr(RadialSet::AzimuthalSpacing);
+
+  if (!azimuthsSP) {
+    azimuthsSP = rs.getFloat1DPtr(RadialSet::AzimuthSpacing);
+  }
+  if (!azimuthsSP) {
+    azimuthsSP = rs.getFloat1DPtr(RadialSet::BeamWidth);
+  }
+  const int maxSize    = int(myAzToRadialNum.size());
+  const int fullCircle = 360 * myAccuracy;
+  float defaultBw      = (num_radials > 0) ? (360.0f / num_radials) : 1.0f;
 
   myAccuracy360 = fullCircle;
 

@@ -4,6 +4,7 @@
  */
 
 #include "rTDWRStreamReader.h"
+#include <rPluginNotifier.h>
 #include <rError.h>
 #include <rStrings.h>
 
@@ -25,6 +26,21 @@ void
 TDWRStreamReader::setOptions(const TDWRStreamOptions& opts)
 {
   myOptions = opts;
+  myWarnedNotifierMismatch = false;
+
+  if (!myOptions.outputDir.empty()) {
+    std::vector<std::string> odirs;
+    Strings::splitWithoutEnds(myOptions.outputDir, ' ', &odirs);
+    if ((odirs.size() > 1) && !PluginNotifier::theNotifiers.empty() &&
+      (PluginNotifier::theNotifiers.size() != odirs.size()))
+    {
+      fLogSevere(
+        "TDWRStreamReader: {} output directories specified (-o) but {} notifiers configured (-n/-l); "
+        "all output directories will notify all configured notifiers.",
+        odirs.size(), PluginNotifier::theNotifiers.size());
+      myWarnedNotifierMismatch = true;
+    }
+  }
 
   // Configure pure data decoder
   myDecoder.setRadarName(myOptions.radarName);
@@ -77,10 +93,18 @@ TDWRStreamReader::handleSweepCompleted(const std::vector<std::shared_ptr<DataTyp
       TDWRDecoder::writeSweepToNetcdf(sweepOutputs, myOptions.outputDir, myOptions.flatDir,
         myOptions.uncompressedNetcdf, myOptions.alignmentResolution);
     } else {
+      const bool matchNotifiers = (PluginNotifier::theNotifiers.size() == odirs.size());
+      if (!myWarnedNotifierMismatch && !PluginNotifier::theNotifiers.empty() && !matchNotifiers) {
+        fLogSevere(
+          "TDWRStreamReader: {} output directories specified (-o) but {} notifiers configured (-n/-l); "
+          "all output directories will notify all configured notifiers.",
+          odirs.size(), PluginNotifier::theNotifiers.size());
+        myWarnedNotifierMismatch = true;
+      }
       for (size_t i = 0; i < odirs.size(); ++i) {
         bool uncompressed = (i != 0);
         TDWRDecoder::writeSweepToNetcdf(sweepOutputs, odirs[i], myOptions.flatDir, uncompressed,
-          myOptions.alignmentResolution);
+          myOptions.alignmentResolution, matchNotifiers ? PluginNotifier::theNotifiers[i] : nullptr);
       }
     }
   }
@@ -89,7 +113,7 @@ TDWRStreamReader::handleSweepCompleted(const std::vector<std::shared_ptr<DataTyp
   if (mySweepCallback) {
     mySweepCallback(sweepOutputs);
   }
-}
+} // TDWRStreamReader::handleSweepCompleted
 
 void
 TDWRStreamReader::reset()

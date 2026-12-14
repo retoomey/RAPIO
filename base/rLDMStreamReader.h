@@ -43,17 +43,61 @@ isValidBzip2Header(const char * ptr, size_t avail)
 }
 
 /**
+ * @brief Checks if a NEXRAD Level-II channel ID is valid (including ORDA redundant channels 9 and 10).
+ */
+inline bool
+isValidNEXRADChannelId(uint8_t chan)
+{
+  return (chan <= 2) || ((chan >= 8) && (chan <= 10));
+}
+
+/**
+ * @brief Heuristic check for an uncompressed NEXRAD Level-II message starting with a 12-byte CTM header.
+ */
+inline bool
+looksLikeUncompressedNEXRADMessage(const char * ptr, size_t avail)
+{
+  if (!ptr || (avail < 28)) {
+    return false;
+  }
+  const auto * u       = reinterpret_cast<const uint8_t *>(ptr);
+  uint16_t msg_size    = static_cast<uint16_t>((static_cast<uint16_t>(u[12]) << 8) | u[13]);
+  uint8_t channel_id   = u[14];
+  uint8_t message_type = u[15];
+  int16_t num_segments = static_cast<int16_t>((static_cast<uint16_t>(u[24]) << 8) | u[25]);
+  int16_t segment_no   = static_cast<int16_t>((static_cast<uint16_t>(u[26]) << 8) | u[27]);
+
+  if (!isValidNEXRADChannelId(channel_id)) {
+    return false;
+  }
+  if ((message_type < 1) || (message_type > 31)) {
+    return false;
+  }
+  if ((num_segments < 1) || (segment_no < 1) || (segment_no > num_segments)) {
+    return false;
+  }
+  if (msg_size < 14) {
+    return false;
+  }
+  if ((message_type != 31) && (msg_size > 4096)) {
+    return false;
+  }
+  return true;
+}
+
+/**
  * @struct LDMStreamOptions
  * @brief Configuration options for format-agnostic LDM transport streaming.
  */
 struct LDMStreamOptions {
-  std::string inputDir;               ///< -i: Input LDM directory to monitor
-  std::string pattern;                ///< -p: Filter incoming files by pattern/substring
-  bool        killFiles      = false; ///< -K: Delete/kill LDM files after processing
-  bool        readAll        = false; ///< -a: Process existing files on startup
-  bool        onceOnly       = false; ///< -1: Process existing files once and exit (archive mode)
-  bool        pipedInput     = false; ///< -P: Stream from stdin/pipe
-  int         pollIntervalMs = 500;   ///< Polling interval in milliseconds for directory monitoring
+  std::string inputDir;                  ///< -i: Input LDM directory to monitor
+  std::string pattern;                   ///< -p: Filter incoming files by pattern/substring
+  bool        killFiles         = false; ///< -K: Delete/kill LDM files after processing
+  bool        readAll           = false; ///< -a: Process existing files on startup
+  bool        onceOnly          = false; ///< -1: Process existing files once and exit (archive mode)
+  bool        pipedInput        = false; ///< -P: Stream from stdin/pipe
+  int         pollIntervalMs    = 500;   ///< Polling interval in milliseconds for directory monitoring
+  int         idleFileTimeoutMs = 30000; ///< Idle timeout in ms before finalizing an active real-time file
 };
 
 /**

@@ -103,6 +103,7 @@ public:
     myHaveVolumeStartTime  = true;
     myCurrentStartOfVolume = true;
     myLastWrittenSweepNo   = -1;
+    myHaveVCP = false;
     myPrevElevation.clear();
     myPrevSectorSpare.clear();
     myCurrentPRF.clear();

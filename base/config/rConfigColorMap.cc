@@ -330,7 +330,7 @@ std::shared_ptr<ColorMap>
 ConfigColorMap::readW2ColorMap(const URL& url)
 {
   std::shared_ptr<DefaultColorMap> colormap;
-  auto xml = IODataType::read<PTreeData>(url.toString());
+  auto xml = IODataType::read<PTreeData>(url.toString(), "xml");
 
   if (xml == nullptr) {
     fLogSevere("Failed to read or parse W2 ColorMap XML at {}", url.toString());

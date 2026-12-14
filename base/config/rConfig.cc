@@ -176,10 +176,13 @@ Config::setUpSearchPaths()
 
   addSearchPath(compilePath + "/RAPIOConfig");
 
-  // Fall back to home directory
+  // Fall back to home directory (and ~/w2config if present)
   const std::string home(OS::getEnvVar("HOME"));
 
   addSearchPath(home);
+  if (!home.empty() && OS::isDirectory(home + "/w2config")) {
+    addSearchPath(home + "/w2config");
+  }
 
   if (mySearchPaths.size() < 1) {
     fLogSevere(

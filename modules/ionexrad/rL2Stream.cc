@@ -168,6 +168,22 @@ main(int argc, char * argv[])
     }
   }
 
+  if (opt.getBoolean("t")) {
+    fLogSevere("rL2Stream: Legacy flag '{}' was specified but is currently a no-op compatibility flag.", "-t");
+  }
+  if (!opt.getString("T").empty()) {
+    fLogSevere("rL2Stream: Legacy flag '{}' was specified but is currently a no-op compatibility flag.", "-T");
+  }
+  if (opt.getBoolean("b")) {
+    fLogSevere("rL2Stream: Legacy flag '{}' was specified but is currently a no-op compatibility flag.", "-b");
+  }
+  if (opt.getBoolean("dump")) {
+    fLogSevere("rL2Stream: Legacy flag '{}' was specified but is currently a no-op compatibility flag.", "-dump");
+  }
+  if (opt.getBoolean("dumpall")) {
+    fLogSevere("rL2Stream: Legacy flag '{}' was specified but is currently a no-op compatibility flag.", "-dumpall");
+  }
+
   std::string notifierArg = opt.getString("n");
 
   if (notifierArg.empty()) {
@@ -180,24 +196,27 @@ main(int argc, char * argv[])
     PluginNotifier::theNotifiers = RecordNotifier::createNotifiers();
   }
 
+  if ((odirs.size() > 1) && !PluginNotifier::theNotifiers.empty() &&
+    (PluginNotifier::theNotifiers.size() != odirs.size()))
+  {
+    fLogSevere(
+      "rL2Stream: {} output directories specified (-o) but {} notifiers configured (-n/-l); "
+      "all output directories will notify all configured notifiers.",
+      odirs.size(), PluginNotifier::theNotifiers.size());
+  }
+
   if (!pipedInput && inputDir.empty()) {
     std::cerr << "Error: You must provide an input LDM directory with -i or piped stdin with -P.\n";
     return 1;
   }
 
-  // Determine decoder selection: command-line flag, radar metadata, or auto-detection
+  // Determine decoder selection: command-line flag or auto-detection
   StreamDecoderType decoderType = StreamDecoderType::AUTO;
 
   if (opt.getBoolean("legacy") || opt.getBoolean("tdwr")) {
     decoderType = StreamDecoderType::TDWR;
   } else if (opt.getBoolean("nexrad") || opt.getBoolean("ar2v")) {
     decoderType = StreamDecoderType::NEXRAD;
-  } else if (!radarName.empty()) {
-    if (ConfigRadarInfo::haveRadar(radarName) && (ConfigRadarInfo::getFreqBand(radarName) == "C")) {
-      decoderType = StreamDecoderType::TDWR;
-    } else if (ConfigRadarInfo::haveRadar(radarName) && (ConfigRadarInfo::getFreqBand(radarName) == "S")) {
-      decoderType = StreamDecoderType::NEXRAD;
-    }
   }
 
   // Instantiate pure data decoders
@@ -222,9 +241,16 @@ main(int argc, char * argv[])
       if (odirs.size() == 1) {
         NEXRADDecoder::writeSweepToNetcdf(sweepOutputs, odirs[0], flatDir, uncompressedNetcdf, alignmentResolution);
       } else {
+        const bool matchNotifiers = (PluginNotifier::theNotifiers.size() == odirs.size());
         for (size_t i = 0; i < odirs.size(); ++i) {
           bool uncompressed = (i != 0);
-          NEXRADDecoder::writeSweepToNetcdf(sweepOutputs, odirs[i], flatDir, uncompressed, alignmentResolution);
+          NEXRADDecoder::writeSweepToNetcdf(
+            sweepOutputs,
+            odirs[i],
+            flatDir,
+            uncompressed,
+            alignmentResolution,
+            matchNotifiers ? PluginNotifier::theNotifiers[i] : nullptr);
         }
       }
     }
@@ -257,9 +283,16 @@ main(int argc, char * argv[])
       if (odirs.size() == 1) {
         TDWRDecoder::writeSweepToNetcdf(sweepOutputs, odirs[0], flatDir, uncompressedNetcdf, alignmentResolution);
       } else {
+        const bool matchNotifiers = (PluginNotifier::theNotifiers.size() == odirs.size());
         for (size_t i = 0; i < odirs.size(); ++i) {
           bool uncompressed = (i != 0);
-          TDWRDecoder::writeSweepToNetcdf(sweepOutputs, odirs[i], flatDir, uncompressed, alignmentResolution);
+          TDWRDecoder::writeSweepToNetcdf(
+            sweepOutputs,
+            odirs[i],
+            flatDir,
+            uncompressed,
+            alignmentResolution,
+            matchNotifiers ? PluginNotifier::theNotifiers[i] : nullptr);
         }
       }
     }

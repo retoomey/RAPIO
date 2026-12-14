@@ -148,9 +148,11 @@ public:
     const std::string                            & outputDir,
     bool                                         flatDir,
     bool                                         uncompressed,
-    float                                        alignmentResolution = -1.0f)
+    float                                        alignmentResolution = -1.0f,
+    std::shared_ptr<RecordNotifierType>          explicitNotifier = nullptr)
   {
-    return TDWRDecoder::writeSweepToNetcdf(sweepOutputs, outputDir, flatDir, uncompressed, alignmentResolution);
+    return TDWRDecoder::writeSweepToNetcdf(sweepOutputs, outputDir, flatDir, uncompressed, alignmentResolution,
+             std::move(explicitNotifier));
   }
 
   /**
@@ -171,5 +173,6 @@ private:
   TDWRDecoder myDecoder;
   rLDMStreamReader myStreamReader;
   SweepCallback mySweepCallback;
+  bool myWarnedNotifierMismatch = false;
 };
 } // namespace rapio

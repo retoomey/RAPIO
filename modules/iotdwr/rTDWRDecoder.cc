@@ -321,7 +321,8 @@ TDWRDecoder::writeSweepToNetcdf(
   const std::string                            & outputDir,
   bool                                         flatDir,
   bool                                         uncompressed,
-  float                                        alignmentResolution)
+  float                                        alignmentResolution,
+  std::shared_ptr<RecordNotifierType>          explicitNotifier)
 {
   if (sweepOutputs.empty() || outputDir.empty()) {
     return false;
@@ -339,7 +340,9 @@ TDWRDecoder::writeSweepToNetcdf(
   notifyCfg.set("outputfolder", outputDir);
 
   auto dispatchNotification = [&](const Record& rec) {
-      if (!PluginNotifier::theNotifiers.empty()) {
+      if (explicitNotifier) {
+        explicitNotifier->writeRecord(notifyCfg, rec);
+      } else if (!PluginNotifier::theNotifiers.empty()) {
         for (auto& notifier : PluginNotifier::theNotifiers) {
           if (notifier) {
             notifier->writeRecord(notifyCfg, rec);
@@ -472,16 +475,23 @@ TDWRDecoder::writeSweepToNetcdf(
     } else {
       fLogInfo("TDWRDecoder: Successfully wrote sweep NetCDF {}", targetPath.string());
       std::string indexLocation;
-      for (const auto& notifier : PluginNotifier::theNotifiers) {
-        if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(notifier)) {
+      if (explicitNotifier) {
+        if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(explicitNotifier)) {
           std::string fmlDir;
           fmlNotifier->getOutputFolder(notifyCfg, fmlDir, indexLocation);
-          break;
+        }
+      } else {
+        for (const auto& notifier : PluginNotifier::theNotifiers) {
+          if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(notifier)) {
+            std::string fmlDir;
+            fmlNotifier->getOutputFolder(notifyCfg, fmlDir, indexLocation);
+            break;
+          }
         }
       }
       if (indexLocation.empty()) {
         fs::path famPath = fs::path(outputDir) / "code_index.fam";
-        indexLocation    = IOIndex::getIndexPath(famPath.string());
+        indexLocation = IOIndex::getIndexPath(famPath.string());
       }
       for (auto rec : records) {
         if (rec.getParams().size() == 2) {

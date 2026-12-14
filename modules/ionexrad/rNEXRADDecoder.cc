@@ -162,7 +162,7 @@ NEXRADMessage31Radial::read(const char * buf, size_t buflen, NEXRADMessage31Radi
           out.vol_block.vcp = decodeBES16(bp + 40);
           out.vol_block.processing_status = decodeBES16(bp + 42);
           if ((out.vol_block.major_version > 2) && (blockSize >= 46)) {
-            out.vol_block.zdr_bias_estimate_weighted_mean = decodeBES16(bp + 44);
+            out.vol_block.zdr_bias_estimate_weighted_mean = decodeBE16(bp + 44);
           }
           out.has_vol_block = true;
         }
@@ -404,7 +404,7 @@ NEXRADMessage1Radial::toMessage31Radial(const std::string& radarName) const
     NEXRADMessage31MomentBlock mb;
     mb.data_name = "REF";
     mb.num_gates = static_cast<uint16_t>(ref_data.size());
-    mb.dist_to_center_of_first_gate = static_cast<int16_t>(range_to_first_gate_ref + gate_width_ref / 2);
+    mb.dist_to_center_of_first_gate = range_to_first_gate_ref;
     mb.range_sample_interval        = gate_width_ref;
     mb.scale  = 2.0f;
     mb.offset = 66.0f;
@@ -416,7 +416,7 @@ NEXRADMessage1Radial::toMessage31Radial(const std::string& radarName) const
     NEXRADMessage31MomentBlock mb;
     mb.data_name = "VEL";
     mb.num_gates = static_cast<uint16_t>(vel_data.size());
-    mb.dist_to_center_of_first_gate = static_cast<int16_t>(range_to_first_gate_vel + gate_width_vel / 2);
+    mb.dist_to_center_of_first_gate = range_to_first_gate_vel;
     mb.range_sample_interval        = gate_width_vel;
     mb.scale  = (vel_resolution == 2) ? 2.0f : 1.0f;
     mb.offset = 129.0f;
@@ -428,7 +428,7 @@ NEXRADMessage1Radial::toMessage31Radial(const std::string& radarName) const
     NEXRADMessage31MomentBlock mb;
     mb.data_name = "SW";
     mb.num_gates = static_cast<uint16_t>(spw_data.size());
-    mb.dist_to_center_of_first_gate = static_cast<int16_t>(range_to_first_gate_vel + gate_width_vel / 2);
+    mb.dist_to_center_of_first_gate = range_to_first_gate_vel;
     mb.range_sample_interval        = gate_width_vel;
     mb.scale          = 2.0f;
     mb.offset         = 129.0f;
@@ -1503,11 +1503,65 @@ NEXRADDecoder::parseMessageBuffer(bool isFlushing)
       }
     }
 
-    // Skip zero-padding words (when 4-byte decode is 0)
+    // Skip zero-padding words (when 4-byte decode is 0), preserving uncompressed CTM headers
+    if ((avail < 4) && !isFlushing && std::all_of(cur, cur + avail, [](char c) {
+        return c == 0;
+      }))
+    {
+      break;
+    }
+
     if ((avail >= 4) && (decodeBES32(cur) == 0)) {
+      if ((avail < 28) && !isFlushing) {
+        break;
+      }
+      if (looksLikeUncompressedNEXRADMessage(cur, avail)) {
+        const uint8_t msgType  = static_cast<uint8_t>(cur[15]);
+        const size_t frameSize = (msgType != 31) ? 2432 : (12 + static_cast<size_t>(decodeBE16(cur + 12)) * 2);
+        if ((avail < frameSize) && !isFlushing) {
+          break;
+        }
+        const size_t emitSize = std::min(avail, frameSize);
+        myUncompressedBuffer.insert(myUncompressedBuffer.end(), cur, cur + emitSize);
+        myRawReadPos += emitSize;
+        continue;
+      }
       size_t nulls = 0;
-      while (nulls < avail && cur[nulls] == 0) {
+      while ((nulls < avail) && (cur[nulls] == 0)) {
+        if (nulls > 0) {
+          const char * remPtr = cur + nulls;
+          const size_t remLen = avail - nulls;
+          if (looksLikeUncompressedNEXRADMessage(remPtr, remLen)) {
+            break;
+          }
+          if ((remLen >= 7) && (remPtr[4] == 'B') && (remPtr[5] == 'Z') && (remPtr[6] == 'h') &&
+            (decodeBES32(remPtr) != 0))
+          {
+            break;
+          }
+          if ((remLen >= 3) && (remPtr[0] == 'B') && (remPtr[1] == 'Z') && (remPtr[2] == 'h')) {
+            break;
+          }
+          if ((remLen >= 4) && ((std::strncmp(remPtr, "AR2V", 4) == 0) || (std::strncmp(remPtr, "ARCH", 4) == 0))) {
+            break;
+          }
+        }
         nulls++;
+      }
+      const char * remPtr       = cur + nulls;
+      const size_t remLen       = avail - nulls;
+      const bool knownNextMagic =
+        ((remLen >= 3) && (remPtr[0] == 'B') && (remPtr[1] == 'Z') && (remPtr[2] == 'h')) ||
+        ((remLen >= 7) && (remPtr[4] == 'B') && (remPtr[5] == 'Z') && (remPtr[6] == 'h') &&
+        (decodeBES32(remPtr) != 0)) ||
+        ((remLen >= 4) && ((std::strncmp(remPtr, "AR2V", 4) == 0) || (std::strncmp(remPtr, "ARCH", 4) == 0)));
+
+      if (!isFlushing && !knownNextMagic && (remLen < 16)) {
+        const size_t keepZeros = std::min<size_t>(nulls, 13);
+        nulls -= keepZeros;
+        if (nulls == 0) {
+          break;
+        }
       }
       myRawReadPos += nulls;
       continue;
@@ -1572,7 +1626,7 @@ NEXRADDecoder::parseUncompressedMessages(bool isFlushing)
           uint8_t chan  = static_cast<uint8_t>(dataPtr[sigIdx - 1]);
           uint8_t mtype = static_cast<uint8_t>(dataPtr[sigIdx]);
 
-          if (((chan == 0) || (chan == 1) || (chan == 2) || (chan == 8)) &&
+          if (isValidNEXRADChannelId(chan) &&
             ((mtype == 31) || (mtype == 1) || (mtype == 5) || (mtype == 2) || (mtype == 3)))
           {
             if (candStart + 28 <= bufLen) {
@@ -1588,8 +1642,7 @@ NEXRADDecoder::parseUncompressedMessages(bool isFlushing)
                     (testHdr.message_type == 2) || (testHdr.message_type == 3)) &&
                     (testHdr.num_segments >= 1) && (testHdr.segment_no >= 1) &&
                     (testHdr.segment_no <= testHdr.num_segments) &&
-                    ((testHdr.channel_id == 0) || (testHdr.channel_id == 1) ||
-                    (testHdr.channel_id == 2) || (testHdr.channel_id == 8)))
+                    isValidNEXRADChannelId(testHdr.channel_id))
                   {
                     myUncompressedReadPos = candStart;
                     found = true;
@@ -1627,9 +1680,7 @@ NEXRADDecoder::parseUncompressedMessages(bool isFlushing)
       continue;
     }
 
-    if ((msgHeader.channel_id != 0) && (msgHeader.channel_id != 1) &&
-      (msgHeader.channel_id != 2) && (msgHeader.channel_id != 8))
-    {
+    if (!isValidNEXRADChannelId(msgHeader.channel_id)) {
       advanceToNextSync();
       continue;
     }
@@ -1684,15 +1735,19 @@ NEXRADDecoder::parseUncompressedMessages(bool isFlushing)
         handled = true;
       }
     } else if (msgHeader.message_type == 5) {
-      NEXRADMessage5VCP vcp;
-      if (NEXRADMessage5VCP::read(myUncompressedBuffer.data() + myUncompressedReadPos, totalBytes, vcp)) {
-        if (myAccumulator) {
-          myAccumulator->setVCP(vcp);
+      if (msgHeader.segment_no <= 1) {
+        NEXRADMessage5VCP vcp;
+        if (NEXRADMessage5VCP::read(myUncompressedBuffer.data() + myUncompressedReadPos, totalBytes, vcp)) {
+          if (myAccumulator) {
+            myAccumulator->setVCP(vcp);
+          }
+          handled = true;
         }
+      } else {
         handled = true;
       }
     } else if (msgHeader.message_type == 2) {
-      if (myWriteMSG2) {
+      if (myWriteMSG2 && (msgHeader.segment_no <= 1)) {
         NEXRADMessage2RDAStatus msg2;
         if (NEXRADMessage2RDAStatus::read(myUncompressedBuffer.data() + myUncompressedReadPos, totalBytes, msg2)) {
           if (myAccumulator) {
@@ -1702,7 +1757,7 @@ NEXRADDecoder::parseUncompressedMessages(bool isFlushing)
       }
       handled = true;
     } else if (msgHeader.message_type == 3) {
-      if (myWriteMSG3) {
+      if (myWriteMSG3 && (msgHeader.segment_no <= 1)) {
         NEXRADMessage3Data msg3;
         if (NEXRADMessage3Data::read(myUncompressedBuffer.data() + myUncompressedReadPos, totalBytes, msg3)) {
           if (myAccumulator) {
@@ -1738,6 +1793,9 @@ void
 NEXRADDecoder::resetStreamState()
 {
   parseMessageBuffer(true);
+  if (myAccumulator) {
+    myAccumulator->flush();
+  }
   myRawBuffer.clear();
   myRawReadPos = 0;
   myUncompressedBuffer.clear();
@@ -1796,7 +1854,8 @@ NEXRADDecoder::writeSweepToNetcdf(
   const std::string                            & outputDir,
   bool                                         flatDir,
   bool                                         uncompressed,
-  float                                        alignmentResolution)
+  float                                        alignmentResolution,
+  std::shared_ptr<RecordNotifierType>          explicitNotifier)
 {
   if (sweepOutputs.empty() || outputDir.empty()) {
     return false;
@@ -1814,7 +1873,9 @@ NEXRADDecoder::writeSweepToNetcdf(
   notifyCfg.set("outputfolder", outputDir);
 
   auto dispatchNotification = [&](const Record& rec) {
-      if (!PluginNotifier::theNotifiers.empty()) {
+      if (explicitNotifier) {
+        explicitNotifier->writeRecord(notifyCfg, rec);
+      } else if (!PluginNotifier::theNotifiers.empty()) {
         for (auto& notifier : PluginNotifier::theNotifiers) {
           if (notifier) {
             notifier->writeRecord(notifyCfg, rec);
@@ -1952,11 +2013,18 @@ NEXRADDecoder::writeSweepToNetcdf(
     } else {
       fLogInfo("NEXRADDecoder: Successfully wrote sweep product {}", cfg.get("filename", targetPath.string()));
       std::string indexLocation;
-      for (const auto& notifier : PluginNotifier::theNotifiers) {
-        if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(notifier)) {
+      if (explicitNotifier) {
+        if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(explicitNotifier)) {
           std::string fmlDir;
           fmlNotifier->getOutputFolder(notifyCfg, fmlDir, indexLocation);
-          break;
+        }
+      } else {
+        for (const auto& notifier : PluginNotifier::theNotifiers) {
+          if (auto fmlNotifier = std::dynamic_pointer_cast<FMLRecordNotifier>(notifier)) {
+            std::string fmlDir;
+            fmlNotifier->getOutputFolder(notifyCfg, fmlDir, indexLocation);
+            break;
+          }
         }
       }
       if (indexLocation.empty()) {

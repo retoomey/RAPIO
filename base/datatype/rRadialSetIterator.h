@@ -77,11 +77,16 @@ public:
   inline void
   iterateRadialGates(RadialSetCallback& callback)
   {
-    auto const radials       = myRadialSet.getNumRadials();
-    auto const gates         = myRadialSet.getNumGates();
-    auto const fgMeters      = myRadialSet.getDistanceToFirstGateM();
-    auto const& azDegs       = myRadialSet.getFloat1DRef(RadialSet::Azimuth);
-    auto const& bwDegs       = myRadialSet.getFloat1DRef(RadialSet::BeamWidth);
+    auto const radials      = myRadialSet.getNumRadials();
+    auto const gates        = myRadialSet.getNumGates();
+    auto const fgMeters     = myRadialSet.getDistanceToFirstGateM();
+    auto const& azDegs      = myRadialSet.getFloat1DRef(RadialSet::Azimuth);
+    auto const& bwDegs      = myRadialSet.getFloat1DRef(RadialSet::BeamWidth);
+    const auto * azSpacePtr = myRadialSet.getFloat1DPtr(RadialSet::AzimuthalSpacing);
+
+    if (!azSpacePtr) {
+      azSpacePtr = myRadialSet.getFloat1DPtr(RadialSet::AzimuthSpacing);
+    }
     auto const& gwMeters     = myRadialSet.getFloat1DRef(RadialSet::GateWidth);
     const bool hasNyquist    = myRadialSet.haveNyquistArray();
     const float * nyqArray   = hasNyquist ? myRadialSet.getNyquistRef().data() : nullptr;
@@ -98,14 +103,15 @@ public:
       //
       myCurrentRadial = r;
 
-      myBeamWidthDegs     = bwDegs[r];
-      myAzimuthDegs       = azDegs[r];
-      myCenterAzimuthDegs = azDegs[r] + (myBeamWidthDegs * 0.5); // center
-      myGateWidthMeters   = gwMeters[r];
-      myRangeMeters       = fgMeters;
-      myCenterRangeMeters = fgMeters + (myGateWidthMeters * 0.5);
-      myNyquistVelocity   = hasNyquist ? nyqArray[r] : globalNyq;
-      myRadialTimeDeltaMs = hasRadialTime ? rtArray[r] : 0;
+      myBeamWidthDegs      = bwDegs[r];
+      myAzimuthDegs        = azDegs[r];
+      myAzimuthSpacingDegs = (azSpacePtr && (r < azSpacePtr->size())) ? (*azSpacePtr)[r] : myBeamWidthDegs;
+      myCenterAzimuthDegs  = azDegs[r] + (myAzimuthSpacingDegs * 0.5f); // center
+      myGateWidthMeters    = gwMeters[r];
+      myRangeMeters        = fgMeters;
+      myCenterRangeMeters  = fgMeters + (myGateWidthMeters * 0.5);
+      myNyquistVelocity    = hasNyquist ? nyqArray[r] : globalNyq;
+      myRadialTimeDeltaMs  = hasRadialTime ? rtArray[r] : 0;
 
       // FIXME: Maybe later callback.handleRayStart(this);
 
@@ -145,6 +151,9 @@ public:
   getBeamWidthDegs() const { return myBeamWidthDegs; }
 
   inline float
+  getAzimuthSpacingDegs() const { return myAzimuthSpacingDegs; }
+
+  inline float
   getCenterAzimuthDegs() const { return myCenterAzimuthDegs; }
 
   inline float
@@ -180,13 +189,14 @@ private:
   size_t myCurrentRadial; ///< Current radial number iterating
   size_t myCurrentGate;   ///< Current gate index iterating
 
-  float myAzimuthDegs;       ///< Current start azimuth
-  float myBeamWidthDegs;     ///< Current beamwidth of the radial
-  float myCenterAzimuthDegs; ///< Current center of gate azimuth (middle of current gate)
-  float myRangeMeters;       ///< Current range in meters of the current gate
-  float myCenterRangeMeters; ///< Current center range (middle of current gate)
-  float myGateWidthMeters;   ///< Current gate width in meters
-  float myNyquistVelocity;   ///< Current Nyquist value or 0
-  int myRadialTimeDeltaMs;   ///< Current Radial Time dela milliseconds
+  float myAzimuthDegs;               ///< Current start azimuth
+  float myBeamWidthDegs;             ///< Current beamwidth of the radial
+  float myAzimuthSpacingDegs = 0.0f; ///< Current azimuthal spacing of the radial
+  float myCenterAzimuthDegs;         ///< Current center of gate azimuth (middle of current gate)
+  float myRangeMeters;               ///< Current range in meters of the current gate
+  float myCenterRangeMeters;         ///< Current center range (middle of current gate)
+  float myGateWidthMeters;           ///< Current gate width in meters
+  float myNyquistVelocity;           ///< Current Nyquist value or 0
+  int myRadialTimeDeltaMs;           ///< Current Radial Time dela milliseconds
 };
 }

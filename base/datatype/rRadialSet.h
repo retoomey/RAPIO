@@ -30,12 +30,13 @@ class RadialSet : public DataGrid {
 public:
 
   // Constants for special fields
-  static constexpr const char * BeamWidth       = "BeamWidth";
-  static constexpr const char * Azimuth         = "Azimuth";
-  static constexpr const char * GateWidth       = "GateWidth";
-  static constexpr const char * AzimuthSpacing  = "AzimuthSpacing";
-  static constexpr const char * NyquistVelocity = "NyquistVelocity";
-  static constexpr const char * RadialTime      = "RadialTime";
+  static constexpr const char * BeamWidth        = "BeamWidth";
+  static constexpr const char * Azimuth          = "Azimuth";
+  static constexpr const char * GateWidth        = "GateWidth";
+  static constexpr const char * AzimuthalSpacing = "AzimuthalSpacing";
+  static constexpr const char * AzimuthSpacing   = "AzimuthSpacing";
+  static constexpr const char * NyquistVelocity  = "NyquistVelocity";
+  static constexpr const char * RadialTime       = "RadialTime";
 
   /** Construct uninitialized RadialSet, usually for
    * factories.  You probably want the Create method */
@@ -221,10 +222,13 @@ public:
 
   /** Allow reader/writer access to full vector */
   std::shared_ptr<Array<float, 1> >
-  getAzimuthSpacingVector()
+  getAzimuthSpacingVector() const
   {
-    auto array = getFloat1D(AzimuthSpacing);
+    auto array = getFloat1D(AzimuthalSpacing);
 
+    if (array == nullptr) {
+      array = getFloat1D(AzimuthSpacing);
+    }
     if (array == nullptr) {
       array = getFloat1D(BeamWidth);
     }
