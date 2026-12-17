@@ -3,32 +3,68 @@
 #include "rStrings.h"
 #include "rURLRecognizer.h"
 #include "rIODataType.h"
+#include "rDataType.h"
 #include "rFactory.h"
 #include "rRecordQueue.h"
 #include "rConfigRecord.h"
 #include "rProcessTimer.h"
 
+#include <filesystem>
 #include <fstream>
 #include <vector>
 
 using namespace rapio;
 
 /** Initialize the dir walker */
-makeIndexDirWalker::makeIndexDirWalker(const std::string& what, MakeIndex * owner, const std::string& suffix)
-  : myWhat(what), myOwner(owner), mySuffix(suffix)
+makeIndexDirWalker::makeIndexDirWalker(const std::string& what, MakeIndex * owner, const std::string& suffix,
+  MakeIndex::TimeMode timeMode)
+  : myWhat(what), myOwner(owner), mySuffix(suffix), myTimeMode(timeMode), myDeepReadCount(0)
 {
 }
 
 DirWalker::Action
 makeIndexDirWalker::processRegularFile(const std::string& filePath, const struct stat * /*info*/)
 {
+  if ((myOwner != nullptr) && !myOwner->getOutputFile().empty()) {
+    if (std::filesystem::path(filePath).lexically_normal() ==
+      std::filesystem::path(myOwner->getOutputFile()).lexically_normal())
+    {
+      return DirWalker::Action::CONTINUE;
+    }
+  }
+
   // Step 1: Recognize builder and timestamp via URLRecognizer without dlopen()ing plugins
   const URLInfo recognized = URLRecognizer::recognize(filePath);
 
   if (!recognized.builder.empty() && Factory<IODataType>::exists(recognized.builder)) {
     std::string localFile = filePath.substr(getFileOffset());
 
-    if (recognized.hasTime) {
+    Time recTime = recognized.time;
+    bool hasTime = false;
+    std::shared_ptr<DataType> dt;
+
+    if (myTimeMode == MakeIndex::TimeMode::Filename) {
+      hasTime = recognized.hasTime;
+    } else if (myTimeMode == MakeIndex::TimeMode::Auto) {
+      if (recognized.hasTime) {
+        hasTime = true;
+      } else {
+        dt = IODataType::read<DataType>(filePath, recognized.builder);
+      }
+    } else { // MakeIndex::TimeMode::Deep
+      dt = IODataType::read<DataType>(filePath, recognized.builder);
+    }
+
+    if (dt != nullptr) {
+      const Time dtTime = dt->getTime();
+      if (dtTime.getSecondsSinceEpoch() > 0) {
+        recTime = dtTime;
+        hasTime = true;
+        myDeepReadCount++;
+      }
+    }
+
+    if (hasTime) {
       fLogDebug("FILE:{} has BUILDER:({})", filePath, recognized.builder);
 
       std::string subtree = filePath;
@@ -60,15 +96,24 @@ makeIndexDirWalker::processRegularFile(const std::string& filePath, const struct
         if (fields.size() == 1) {
           dataType = fields[0];
         } else {
-          subType = fields.back();
+          subType  = fields.back();
           dataType = fields[0];
           for (size_t i = 1; i < fields.size() - 1; ++i) {
             dataType += "_" + fields[i];
           }
         }
+      } else if (dt != nullptr) {
+        const std::string& typeName = dt->getTypeName();
+        if (!typeName.empty() && (typeName != "not set")) {
+          dataType = typeName;
+        }
+        const std::string dtSubType = dt->getSubType();
+        if (!dtSubType.empty()) {
+          subType = dtSubType;
+        }
       }
 
-      Record rec(params, recognized.builder, recognized.time, dataType, subType);
+      Record rec(params, recognized.builder, recTime, dataType, subType);
       Record::theRecordQueue->addRecord(rec);
     } else {
       fLogDebug("SKIP: Can't time parse {}, ok if not data.", localFile);
@@ -92,6 +137,9 @@ void
 makeIndexDirWalker::printStats()
 {
   URLRecognizer::printStats();
+  if (myDeepReadCount > 0) {
+    fLogInfo("Resolved {} item(s) via deep file read", myDeepReadCount);
+  }
 }
 
 void
@@ -102,6 +150,10 @@ MakeIndex::declareOptions(RAPIOOptions& o)
 
   o.optional("root", ".", "Root directory of scanning. Default is your current directory.");
   o.optional("outfile", "", "Output file for the generated index. Default output location is root directory.");
+  o.optional("time", "auto", "Time extraction mode when indexing files.");
+  o.addSuboption("time", "filename", "Only parse timestamps from filenames via URLRecognizer (fastest; never opens files).");
+  o.addSuboption("time", "auto", "Use URLRecognizer first; if no timestamp is found, load the file via IODataType to read its internal time.");
+  o.addSuboption("time", "deep", "Always load each file via IODataType and use its internal timestamp as the source of truth.");
 }
 
 void
@@ -116,8 +168,19 @@ MakeIndex::processOptions(RAPIOOptions& o)
     // Make it the root directory location + code_index.xml
     myOutputFile = myRoot + "/code_index.xml";
   }
+
+  const std::string timeModeStr = o.getString("time");
+  if (timeModeStr == "filename") {
+    myTimeMode = TimeMode::Filename;
+  } else if (timeModeStr == "deep") {
+    myTimeMode = TimeMode::Deep;
+  } else {
+    myTimeMode = TimeMode::Auto;
+  }
+
   fLogInfo("Root is {}, which will be indexlocation macro.", myRoot);
   fLogInfo("Output file is {}", myOutputFile);
+  fLogInfo("Time extraction mode is {}", timeModeStr);
 }
 
 void
@@ -133,7 +196,7 @@ MakeIndex::execute()
   Record::theRecordQueue = q;
   auto& myQueue = Record::theRecordQueue->getQueue();
 
-  makeIndexDirWalker walk("INGEST", this, ".cache");
+  makeIndexDirWalker walk("INGEST", this, ".cache", myTimeMode);
 
   URLRecognizer::resetStats();
   walk.traverse(myRoot);

@@ -3,6 +3,8 @@
 #include <rGribDataType.h>
 #include <rCatalogCallback.h>
 
+#include <ostream>
+
 namespace rapio {
 /** Store information from the entire grib2 file */
 class GribCatalogCache {
@@ -41,6 +43,19 @@ public:
         fLogInfo("{}:{}:{}:{}:{}:{}", m, offset, datestring, product, level, type);
       }
     }
+
+    /** Print the field in wgrib2 format style to a stream */
+    void
+    print(size_t m, bool grouped, size_t offset, std::ostream& os) const
+    {
+      if (grouped) {
+        os << m << "." << number << ":" << offset << ":" << datestring << ":"
+           << product << ":" << level << ":" << type << "\n";
+      } else {
+        os << m << ":" << offset << ":" << datestring << ":"
+           << product << ":" << level << ":" << type << "\n";
+      }
+    }
   };
 
   /** Message in the cache */
@@ -68,6 +83,15 @@ public:
     {
       for (auto& f:myFields) {
         f.print(messageNumber, (myFields.size() > 1), offset);
+      }
+    }
+
+    /** Print message to a stream */
+    void
+    print(size_t messageNumber, std::ostream& os) const
+    {
+      for (const auto& f : myFields) {
+        f.print(messageNumber, (myFields.size() > 1), offset, os);
       }
     }
   };
@@ -123,6 +147,15 @@ public:
     }
   }
 
+  /** Print the catalog to a stream */
+  void
+  print(std::ostream& os) const
+  {
+    for (size_t i = 0; i < myMessages.size(); i++) {
+      myMessages[i].print(i + 1, os);
+    }
+  }
+
 protected:
 
   /** Is catalog loaded? */
@@ -146,7 +179,11 @@ public:
 
   /** Print the catalog for this GribDataType. */
   void
-  printCatalog();
+  printCatalog() override;
+
+  /** Print the catalog for this GribDataType to an output stream. */
+  void
+  printCatalog(std::ostream& os) override;
 
   /** Get matched message itself by key and level */
   std::shared_ptr<GribMessage>

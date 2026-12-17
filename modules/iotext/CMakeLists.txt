@@ -5,4 +5,6 @@ addRAPIOModule(rapiotext SHARED
   rTextDataTable.cc
   rTextTimeHeightGrid.cc
   rTextPTreeData.cc
+  rTextMultiDataType.cc
+  rTextGribData.cc
 )

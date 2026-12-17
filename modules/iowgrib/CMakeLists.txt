@@ -113,8 +113,6 @@ addRAPIOModule(rapiowgrib SHARED
 )
 add_dependencies(rapiowgrib g2c wgrib2)
 
-target_compile_definitions(rapiowgrib PRIVATE HAVE_GRIB2C)
-
 # Use include directories from the install prefix where headers will be placed
 target_include_directories(rapiowgrib PRIVATE "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}")
 

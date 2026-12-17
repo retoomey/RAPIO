@@ -16,7 +16,10 @@ class MultiDataType : public DataType {
 public:
 
   /** Create empty MultiDataType */
-  MultiDataType(bool groupWrite = false) : myGroupWrite(groupWrite){ };
+  MultiDataType(bool groupWrite = false) : myGroupWrite(groupWrite)
+  {
+    myDataType = "MultiDataType";
+  }
 
   /** Public API for users to create a MultiDataType quickly */
   static std::shared_ptr<MultiDataType>

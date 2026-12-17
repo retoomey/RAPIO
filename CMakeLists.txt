@@ -74,7 +74,6 @@ option(RAPIO_BUILD_OPENCV "Build OpenCV filters/samplers" YES)
 
 option(RAPIO_BUILD_GDAL_MODULE "Build GDAL module" YES)
 option(RAPIO_BUILD_GRIB2_MODULE "Build Grib2 module (reading grib2 data)" YES)
-option(RAPIO_USE_NCEPLIBS_GRIB2 "Use NCEPLIBS-g2c library instead of system grib2" YES)
 option(RAPIO_BUILD_TEXT_MODULE "Build Text module (writing text DataTypes)" YES)
 option(RAPIO_BUILD_CSV_MODULE "Build CSV module (reading/writing CSV)" YES)
 option(RAPIO_BUILD_YAML_MODULE "Build YAML module" YES)
@@ -441,7 +440,6 @@ set(RAPIO_USE_OPENJPEG ${openjpeg} CACHE BOOL "Use OpenJPEG JPEG compression lib
 
 if (RAPIO_BUILD_GRIB2_MODULE)
   add_subdirectory(modules/iowgrib)
-  #add_subdirectory(modules/iogrib)  # deprecated
   if(jasper)
     addRAPIONote("          -->JPEG: Jasper")
   endif()

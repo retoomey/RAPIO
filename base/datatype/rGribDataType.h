@@ -4,6 +4,8 @@
 #include <rDataGrid.h>
 #include <rLatLonGrid.h>
 
+#include <ostream>
+
 namespace rapio {
 /** A field of a grib2 message.
  * Note:  Noticed that here we use virtual interface and store actual values in the gribfield*
@@ -242,6 +244,14 @@ public:
   /** Print the catalog for thie GribDataType. */
   virtual void
   printCatalog() = 0;
+
+  /** Print the catalog for this GribDataType to an output stream. */
+  virtual void
+  printCatalog(std::ostream& os)
+  {
+    (void)os;
+    printCatalog();
+  }
 
   /** Get a message given key and level */
   virtual std::shared_ptr<GribMessage>

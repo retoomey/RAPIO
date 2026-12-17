@@ -83,7 +83,8 @@ RAPIO is organized into several dedicated folders, each focusing on a specific a
 ## External project use
 * [Cron Expression](https://github.com/staticlibs/ccronexpr) A simple c library for parsing CRON expressions (for algorithm cron firing).
 * [Simple-Web-Server](https://gitlab.com/eidheim/Simple-Web-Server) A HTTP and HTTPS server and client library implementation using BOOST headers (for algorithm REST interface support).
-* [NCEPLIBS-g2c](https://github.com/NOAA-EMC/NCEPLIBS-g2c) NOAA Grib2 project we use for the iogrib2 ingestor
+* [NCEPLIBS-g2c](https://github.com/NOAA-EMC/NCEPLIBS-g2c) NOAA Grib2 library used by the iowgrib ingestor.
+* [wgrib2](https://github.com/NOAA-EMC/wgrib2) NOAA wgrib2 library used by the iowgrib ingestor.
 
 ## API Documentation
 * Generate locally by running "doxygen rapio.dox" in the project directory.

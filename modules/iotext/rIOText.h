@@ -57,6 +57,18 @@ public:
     IOConfig                               & keys
   ) override;
 
+  /** Find the text specializer matching the given DataType. */
+  std::shared_ptr<IOSpecializer>
+  findSpecializer(std::shared_ptr<DataType> dt);
+
+  /** Write a single-line summary of dt to os. */
+  static void
+  writeSummaryLine(std::shared_ptr<DataType> dt, std::ostream& os);
+
+  /** Write dt to the active output stream (*theFile). */
+  bool
+  writeToStream(std::shared_ptr<DataType> dt, IOConfig& keys);
+
   virtual
   ~IOText();
 };

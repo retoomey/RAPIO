@@ -227,7 +227,12 @@ IODataType::write(std::shared_ptr<DataType> dt,
       // etc. match for each thing in the group.
       const size_t s = m->size();
       for (size_t i = 0; i < s; ++i) {
-        success |= write1(m->getDataType(i), outputinfo, records, f, outputParams);
+        auto child = m->getDataType(i);
+        if (!child) {
+          continue;
+        }
+        IOConfig itemParams = outputParams;
+        success |= write(child, outputinfo, records, f, itemParams);
       }
       fLogInfo("MultiDataType attempted to write {} DataTypes", s);
       return success;
@@ -271,6 +276,10 @@ IODataType::writeout(std::shared_ptr<DataType> dt,
     }catch (const std::exception& e) {
       // it's ok, use the passed params
     }
+  }
+
+  if (!outputParams.get("console").empty()) {
+    return encodeDataType(dt, outputParams);
   }
 
   // Parse the command line options, such as

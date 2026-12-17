@@ -52,11 +52,15 @@ dumpAttributes(std::shared_ptr<DataAttributeList> list, const std::string& i, co
 
 bool
 TextDataGrid::write(std::shared_ptr<DataType> dt,
-  IOConfig                                    &)
+  IOConfig                                    & keys)
 {
   bool successful = false;
 
   std::shared_ptr<DataGrid> dataGrid = std::dynamic_pointer_cast<DataGrid>(dt);
+  if (!dataGrid) {
+    fLogSevere("Not a DataGrid.");
+    return false;
+  }
   auto dataType = dataGrid->getDataType();
 
   // First pass we simulate ncdump on DataGrid
@@ -138,47 +142,51 @@ TextDataGrid::write(std::shared_ptr<DataType> dt,
     file << "\n// global attributes:\n";
     auto glist = dataGrid->getGlobalAttributes();
     dumpAttributes(glist, i, "");
-    file << "data:\n\n";
 
-    // ------------------------------------------------------------
-    // ARRAYS
-    for (auto l:list) {
-      // auto type = l->getStorageType();
+    const bool headerOnly = !keys.get("header").empty();
+    if (!headerOnly) {
+      file << "data:\n\n";
 
-      // Primary data is the data type of the file
-      // Remember functions still take original name
-      auto orgName = l->getName();
-      auto theName = (orgName == Constants::PrimaryDataName) ? dataGrid->getTypeName() : orgName;
+      // ------------------------------------------------------------
+      // ARRAYS
+      for (auto l:list) {
+        // auto type = l->getStorageType();
 
-      // Here I'll break the netcdf 'look' and change a few things for my purposes
-      file << " " << theName << " = \n\n";
+        // Primary data is the data type of the file
+        // Remember functions still take original name
+        auto orgName = l->getName();
+        auto theName = (orgName == Constants::PrimaryDataName) ? dataGrid->getTypeName() : orgName;
 
-      // a poor quick wrap around for moment:
-      // static size_t counter = 1;
+        // Here I'll break the netcdf 'look' and change a few things for my purposes
+        file << " " << theName << " = \n\n";
 
-      // Conveniently use printArray so we don't have to type things
-      auto anArray = dataGrid->getDataArray(orgName);
-      if (anArray != nullptr) {
-        anArray->printArray(file);
-        file << " ;\n";
-      } else { // Shouldn't happen..but check anyway
-        file << " invalid data.\n";
-      }
+        // a poor quick wrap around for moment:
+        // static size_t counter = 1;
 
-      #if 0
-      // Another option vs printArray would be to get the data template typed and then
-      // iterate.  But since type is enforced you'd need this for every array type
-      auto dataSP = dataGrid->getFloat1D(theName);
-      if (dataSP != nullptr) {
-        auto data = dataSP->refAs1D();
-        for (auto i = data.begin(); i != data.end(); ++i) {
-          file << *i << ", ";
-          if (counter++ > 5) { file << "\n"; counter = 0; } // poor person's text wrapper
+        // Conveniently use printArray so we don't have to type things
+        auto anArray = dataGrid->getDataArray(orgName);
+        if (anArray != nullptr) {
+          anArray->printArray(file);
+          file << " ;\n";
+        } else { // Shouldn't happen..but check anyway
+          file << " invalid data.\n";
         }
-        file << "\n";
-        counter = 1;
+
+        #if 0
+        // Another option vs printArray would be to get the data template typed and then
+        // iterate.  But since type is enforced you'd need this for every array type
+        auto dataSP = dataGrid->getFloat1D(theName);
+        if (dataSP != nullptr) {
+          auto data = dataSP->refAs1D();
+          for (auto i = data.begin(); i != data.end(); ++i) {
+            file << *i << ", ";
+            if (counter++ > 5) { file << "\n"; counter = 0; } // poor person's text wrapper
+          }
+          file << "\n";
+          counter = 1;
+        }
+        #endif // if 0
       }
-      #endif // if 0
     }
 
     file << "}\n";

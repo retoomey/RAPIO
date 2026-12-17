@@ -7,6 +7,12 @@
 #include "rTextTimeHeightGrid.h"
 #include "rTextDataTable.h"
 #include "rTextPTreeData.h"
+#include "rTextMultiDataType.h"
+#include "rTextGribData.h"
+
+#include "rDataGrid.h"
+#include "rGribDataType.h"
+#include "rMultiDataType.h"
 
 #include <fstream>
 
@@ -44,6 +50,8 @@ IOText::initialize()
   TextTimeHeightGrid::introduceSelf(this);
   TextDataTable::introduceSelf(this);
   TextPTreeData::introduceSelf(this);
+  TextMultiDataType::introduceSelf(this);
+  TextGribData::introduceSelf(this);
 }
 
 IOText::~IOText()
@@ -63,28 +71,114 @@ IOText::createDataType(IOConfig& config)
   return (IOText::readRawDataType(config.getParamURL()));
 }
 
+std::shared_ptr<IOSpecializer>
+IOText::findSpecializer(std::shared_ptr<DataType> dt)
+{
+  if (!dt) {
+    return nullptr;
+  }
+
+  const std::string type = dt->getDataType();
+  auto fmt = IOText::getIOSpecializer(type);
+
+  if (fmt == nullptr) {
+    if (std::dynamic_pointer_cast<MultiDataType>(dt) != nullptr) {
+      fmt = IOText::getIOSpecializer("MultiDataType");
+    } else if (std::dynamic_pointer_cast<GribDataType>(dt) != nullptr) {
+      fmt = IOText::getIOSpecializer("GribData");
+    } else if (std::dynamic_pointer_cast<DataGrid>(dt) != nullptr) {
+      fmt = IOText::getIOSpecializer("DataGrid");
+    }
+  }
+
+  return fmt;
+}
+
+void
+IOText::writeSummaryLine(std::shared_ptr<DataType> dt, std::ostream& os)
+{
+  if (!dt) {
+    os << "<null>\n";
+    return;
+  }
+
+  const std::string& typeName = dt->getTypeName();
+  const std::string subType   = dt->getSubType();
+  const std::string dataType  = dt->getDataType();
+
+  os << typeName;
+  if (!subType.empty()) {
+    os << " (" << subType << ")";
+  }
+  os << " [" << (dataType.empty() ? "unknown" : dataType) << "]";
+
+  if (auto grid = std::dynamic_pointer_cast<DataGrid>(dt)) {
+    const auto dims = grid->getDims();
+    if (!dims.empty()) {
+      os << " dims=[";
+      for (size_t i = 0; i < dims.size(); ++i) {
+        if (i > 0) {
+          os << ", ";
+        }
+        os << dims[i].name() << "=" << dims[i].size();
+      }
+      os << "]";
+    }
+  }
+
+  const std::string units = dt->getUnits();
+  if (!units.empty() && (units != "dimensionless")) {
+    os << " units=" << units;
+  }
+
+  os << " time=" << dt->getTime().getString("%Y-%m-%d %H:%M:%S UTC") << "\n";
+}
+
+bool
+IOText::writeToStream(std::shared_ptr<DataType> dt, IOConfig& keys)
+{
+  if (!dt) {
+    return false;
+  }
+
+  if (!keys.get("list").empty()) {
+    if ((std::dynamic_pointer_cast<MultiDataType>(dt) != nullptr) ||
+      (std::dynamic_pointer_cast<GribDataType>(dt) != nullptr))
+    {
+      auto fmt = findSpecializer(dt);
+      if (fmt == nullptr) {
+        fLogSevere("Can't create a text IO writer for datatype {}", dt->getDataType());
+        return false;
+      }
+      return fmt->write(dt, keys);
+    }
+
+    writeSummaryLine(dt, *theFile);
+    return true;
+  }
+
+  auto fmt = findSpecializer(dt);
+  if (fmt == nullptr) {
+    fLogSevere("Can't create a text IO writer for datatype {}", dt->getDataType());
+    return false;
+  }
+
+  return fmt->write(dt, keys);
+}
+
 bool
 IOText::encodeDataType(std::shared_ptr<DataType> dt,
   IOConfig                                       & keys
 )
 {
-  // ----------------------------------------------------------
-  // Get specializer for the data type
-  const std::string type = dt->getDataType();
-
-  std::shared_ptr<IOSpecializer> fmt = IOText::getIOSpecializer(type);
-
-  // Default base class for now at least is DataType, so if doesn't cast
-  // we have no methods to write this
-  if (fmt == nullptr) {
-    auto dataGrid = std::dynamic_pointer_cast<DataGrid>(dt);
-    if (dataGrid != nullptr) {
-      fmt = IOText::getIOSpecializer("DataGrid");
-    }
+  if (!dt) {
+    fLogSevere("Can't write null DataType to text.");
+    return false;
   }
 
-  if (fmt == nullptr) {
-    fLogSevere("Can't create a text IO writer for datatype {}", type);
+  const bool listOnly = !keys.get("list").empty();
+  if (!listOnly && (findSpecializer(dt) == nullptr)) {
+    fLogSevere("Can't create a text IO writer for datatype {}", dt->getDataType());
     return false;
   }
 
@@ -93,7 +187,7 @@ IOText::encodeDataType(std::shared_ptr<DataType> dt,
 
   if (console) {
     theFile = &std::cout; // allowed
-    return (fmt->write(dt, keys));
+    return writeToStream(dt, keys);
   }
 
   // ----------------------------------------------------------
@@ -113,7 +207,7 @@ IOText::encodeDataType(std::shared_ptr<DataType> dt,
     std::ofstream currentFile(filename, std::ofstream::out);
     if (currentFile.is_open()) {
       theFile    = &currentFile;
-      successful = fmt->write(dt, keys);
+      successful = writeToStream(dt, keys);
       currentFile.close();
     } else {
       fLogSevere("Couldn't open {} for writing.", filename);

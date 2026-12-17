@@ -70,8 +70,7 @@ protected:
   /** Store the URL passed to use for filename */
   URL myURL;
 
-  // FIXME: with the iogrib module we used gribfield not the sections,
-  // so it's a bit messy here.
+  // Raw GRIB2 section 0 and section 1 metadata arrays from wgrib2.
 
   /** [Indicator, Discipline, GRIB Version] */
   std::array<long, 3> mySection0;

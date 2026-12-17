@@ -18,8 +18,19 @@ namespace rapio {
 class MakeIndex : public RAPIOProgram {
 public:
 
+  /** Time extraction mode when scanning files */
+  enum class TimeMode {
+    Filename,
+    Auto,
+    Deep
+  };
+
   /** Create */
-  MakeIndex(){ };
+  MakeIndex() : myTimeMode(TimeMode::Auto){ }
+
+  /** Get configured output index file path */
+  const std::string&
+  getOutputFile() const { return myOutputFile; }
 
   /** Declare all algorithm options */
   virtual void
@@ -40,13 +51,17 @@ protected:
 
   /** Output file name, typically code_index.xml */
   std::string myOutputFile;
+
+  /** Time extraction mode */
+  TimeMode myTimeMode;
 };
 
 class makeIndexDirWalker : public DirWalker
 {
 public:
   /** Create dir walker helper */
-  makeIndexDirWalker(const std::string& what, MakeIndex * owner, const std::string& suffix);
+  makeIndexDirWalker(const std::string& what, MakeIndex * owner, const std::string& suffix,
+    MakeIndex::TimeMode timeMode = MakeIndex::TimeMode::Auto);
 
   /** Process a regular file */
   virtual Action
@@ -70,5 +85,11 @@ protected:
 
   /** The suffix we are hunting such as ".cache" or ".mask" */
   std::string mySuffix;
+
+  /** Time extraction mode */
+  MakeIndex::TimeMode myTimeMode;
+
+  /** Number of files resolved via deep file read */
+  size_t myDeepReadCount;
 };
 }

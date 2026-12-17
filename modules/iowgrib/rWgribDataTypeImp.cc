@@ -8,6 +8,7 @@
 #include "rGridCallback.h"
 #include "rArrayCallback.h"
 
+#include <filesystem>
 #include <fstream>
 
 // Cache includes
@@ -75,7 +76,7 @@ GribCatalogCache::processLine(const std::string& line, GribCatalogCache::Field& 
     // Handle the product and field names [3, 4]
     f.product = out[3];
     f.level   = out[4];
-    f.type    = out[5];
+    f.type    = (out.size() > 5) ? out[5] : "";
   }catch (const std::exception& e)
   {
     fLogSevere("Parse Line is '{}'", line);
@@ -230,6 +231,17 @@ GribCatalogCache::match3D(const std::string& product,
 WgribDataTypeImp::WgribDataTypeImp(const URL& url) : myURL(url), myCatalog(url)
 {
   myDataType = "GribData";
+  myTime     = Time(); // Clear DataType's CurrentTime() default until read from file
+
+  const std::string path = myURL.toString();
+  std::error_code ec;
+  if (!path.empty() && std::filesystem::is_regular_file(path, ec)) {
+    CatalogCallback probe(myURL, "", "1");
+    probe.execute(false, true);
+    if ((probe.getMatchCount() > 0) && (probe.getTime().getSecondsSinceEpoch() > 0)) {
+      myTime = probe.getTime();
+    }
+  }
 }
 
 void
@@ -237,6 +249,13 @@ WgribDataTypeImp::printCatalog()
 {
   myCatalog.readCatalog();
   myCatalog.print();
+}
+
+void
+WgribDataTypeImp::printCatalog(std::ostream& os)
+{
+  myCatalog.readCatalog();
+  myCatalog.print(os);
 }
 
 std::shared_ptr<CatalogCallback>

@@ -27,5 +27,7 @@ public:
   processNewData(RAPIOData& d) override;
 
 protected:
+  bool myHeaderOnly = false;
+  bool myListOnly   = false;
 };
 }
