@@ -1,7 +1,7 @@
 #include "rMakeIndex.h"
 #include "rOS.h"
 #include "rStrings.h"
-#include "rConfigIODataType.h"
+#include "rURLRecognizer.h"
 #include "rIODataType.h"
 #include "rFactory.h"
 #include "rRecordQueue.h"
@@ -9,148 +9,41 @@
 #include "rProcessTimer.h"
 
 #include <fstream>
-#include <regex>
 #include <vector>
-#include <functional>
 
 using namespace rapio;
 
-/** Concrete strategy for Regex-based extraction */
-class RegexTimeParser : public TimeParser {
-private:
-  std::regex myPattern;
-  std::string myFormat;
-  std::function<std::string(const std::smatch&)> myExtractor;
-
-public:
-  RegexTimeParser(std::string name, std::regex p, std::string f, std::function<std::string(const std::smatch&)> ext)
-    : TimeParser(name), myPattern(std::move(p)), myFormat(std::move(f)), myExtractor(std::move(ext)){ }
-
-  bool
-  scan(const std::string& str, Time& set) override
-  {
-    if (str.empty()) { return false; }
-    std::smatch match;
-
-    if (std::regex_search(str, match, myPattern)) {
-      bool success = set.putString(myExtractor(match), myFormat);
-      if (success) {
-        myMatchCount++;
-      }
-      return success;
-    }
-    return false;
-  }
-};
-
-/** Concrete strategy for the original fuzzy digit-counting fallback */
-class FuzzyTimeParser : public TimeParser {
-public:
-
-  FuzzyTimeParser() : TimeParser("Fuzzy"){ }
-
-  bool
-  scan(const std::string& str, Time& set) override
-  {
-    if (str.empty()) { return false; }
-
-    bool success = false;
-    std::string v;
-
-    // Filter to all digits
-    std::copy_if(str.begin(), str.end(), std::back_inserter(v), [](char c) {
-      return std::isdigit(c); // Include only digits
-    });
-
-    // We're expecting a couple of sizes.
-    if (v.size() == 17) { // 19990503232153893
-      success = set.putString(v, "%Y%m%d%H%M%S%/ms");
-    } else if (v.size() == 14) { // 19990503232153
-      success = set.putString(v, "%Y%m%d%H%M%S");
-    }
-    if (success) {
-      myMatchCount++;
-    }
-    return success;
-  }
-};
-
-/** Initialize the dir walker and load the parser cache into the member variable */
+/** Initialize the dir walker */
 makeIndexDirWalker::makeIndexDirWalker(const std::string& what, MakeIndex * owner, const std::string& suffix)
   : myWhat(what), myOwner(owner), mySuffix(suffix)
 {
-  // Add Explicit Pattern: rap_130_YYYYMMDD_HHMM_000
-  myParsers.push_back(std::make_shared<RegexTimeParser>("RAP",
-    std::regex(R"(_(\d{8})_(\d{4})_)"),
-    "%Y%m%d%H%M%S",
-    [](const std::smatch& m) {
-    return m[1].str() + m[2].str() + "00";
-  }
-  ));
-
-  // Add future RegexTimeParsers here...
-
-  // Add Fuzzy Fallback as the last resort
-  myParsers.push_back(std::make_shared<FuzzyTimeParser>());
 }
 
 DirWalker::Action
 makeIndexDirWalker::processRegularFile(const std::string& filePath, const struct stat * /*info*/)
 {
-  // FIXME: Add filters, right?  Might not want everything.
+  // Step 1: Recognize builder and timestamp via URLRecognizer without dlopen()ing plugins
+  const URLInfo recognized = URLRecognizer::recognize(filePath);
 
-  // Step 1: Get the factory for this file name, so anything RAPIO can
-  // read we can index with a builder.
-  // FIXME: The code there and here feels a bit messy, API could clean up.
-  //
-  std::string factory = OS::getRootFileExtension(filePath);
-
-  Strings::toLower(factory);
-  std::string alias = ConfigIODataType::getIODataTypeFromSuffix(factory);
-  std::shared_ptr<IODataType> f = Factory<IODataType>::get(alias, "IODataType:" + alias);
-
-  // Step 2: Get the Time from the filename.
-  if (f != nullptr) {
+  if (!recognized.builder.empty() && Factory<IODataType>::exists(recognized.builder)) {
     std::string localFile = filePath.substr(getFileOffset());
-    Time aTime;
 
-    // Iterate over the member variable parsers
-    bool parsedSuccessfully = false;
-    for (const auto& parser : myParsers) {
-      if (parser->scan(localFile, aTime)) {
-        parsedSuccessfully = true;
-        break;
-      }
-    }
+    if (recognized.hasTime) {
+      fLogDebug("FILE:{} has BUILDER:({})", filePath, recognized.builder);
 
-    if (parsedSuccessfully) {
-      fLogDebug("FILE:{} has BUILDER:({})", filePath, alias);
-      // printPath("File: ", filePath, info);
-
-      // Remove begining and end of the path
-      // Maybe could optimize by doing higher
-      // The display only handles 3 selections, do larger we'll stick
-      // onto the first selection
       std::string subtree = filePath;
       Strings::removePrefix(subtree, getCurrentRoot());
       Strings::removeSuffix(subtree, localFile);
       std::vector<std::string> fields;
       Strings::splitWithoutEnds(subtree, '/', &fields);
 
-      // The 'size' of subtree will match the depth now.
-      // -------------------------------------------------------------------
-      // OK, make a record.  Since we're not an algorithm the queue shouldn't
-      // empty, but it will still sort. So we buffer the entire archive.
       std::vector<std::string> params;
-
-      // First param is the builder
-      params.push_back(alias);
+      params.push_back(recognized.builder);
 
       const bool fullMode = false; // do builder filename only
       if (fullMode) {
         params.push_back(filePath);
       } else {
-        // Do the indexlocation and spaced out mode.
         params.push_back(Constants::IndexPathReplace);
         for (const auto& field : fields) {
           params.push_back(field); // MRMS/RAPIO just append together
@@ -165,13 +58,9 @@ makeIndexDirWalker::processRegularFile(const std::string& filePath, const struct
 
       if (!fields.empty()) {
         if (fields.size() == 1) {
-          // Only one directory deep
           dataType = fields[0];
         } else {
-          // Two or more directories deep
-          subType = fields.back(); // Last directory is the subtype
-
-          // Squash everything before the last directory into the dataType
+          subType = fields.back();
           dataType = fields[0];
           for (size_t i = 1; i < fields.size() - 1; ++i) {
             dataType += "_" + fields[i];
@@ -179,12 +68,9 @@ makeIndexDirWalker::processRegularFile(const std::string& filePath, const struct
         }
       }
 
-      // Create and enqueue the record
-      Record rec(params, factory, aTime, dataType, subType);
+      Record rec(params, recognized.builder, recognized.time, dataType, subType);
       Record::theRecordQueue->addRecord(rec);
-      // -------------------------------------------------------------------
     } else {
-      // Couldn't time scan, so what next?
       fLogDebug("SKIP: Can't time parse {}, ok if not data.", localFile);
     }
   }
@@ -205,11 +91,7 @@ makeIndexDirWalker::processDirectory(const std::string& dirPath, const struct st
 void
 makeIndexDirWalker::printStats()
 {
-  // Iterate over the member variable parsers
-  for (const auto& parser : myParsers) {
-    // Could let the parser print
-    fLogInfo("TimeParser '{}' matched {} files", parser->getName(), parser->getMatchCount());
-  }
+  URLRecognizer::printStats();
 }
 
 void
@@ -253,6 +135,7 @@ MakeIndex::execute()
 
   makeIndexDirWalker walk("INGEST", this, ".cache");
 
+  URLRecognizer::resetStats();
   walk.traverse(myRoot);
   fLogInfo("Processed {} total files.", walk.getFileCounter());
   fLogInfo("Gathered a total of {} records", myQueue.size());

@@ -26,6 +26,7 @@
 #include <thread>
 #include <chrono>
 #include <atomic>
+#include <limits>
 #include <endian.h>
 
 #ifndef NEXRAD_TEST_FILE
@@ -1817,6 +1818,124 @@ BOOST_AUTO_TEST_CASE(TEST_NEXRAD_NYQUIST_MODES_AND_CLEAN_ATTRIBUTES_ROUNDTRIP)
     BOOST_CHECK(!rsRead->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
 
     fs::remove(tempPath);
+  }
+}
+
+// 17. Harden RadialSet::validateArrays / postRead for legacy WDSSII 1D NyquistVelocity arrays
+BOOST_AUTO_TEST_CASE(TEST_RADIALSET_VALIDATE_ARRAYS_NYQUIST)
+{
+  namespace fs = std::filesystem;
+
+  const LLH radarLoc(35.0, -97.0, 0.3);
+  const Time scanTime(1700000000, 0.0);
+  IOConfig cfg;
+
+  // Case 1a: All-MissingData (-99900) 1D array with no global attribute -> dropped, global == 0.0f
+  {
+    auto rs = RadialSet::Create("Reflectivity", "dBZ", radarLoc, scanTime, 0.5f, 2125.0f, 250.0f, 4, 2);
+    auto nyq = rs->addFloat1D(RadialSet::NyquistVelocity, "MetersPerSecond", { 0 },
+      static_cast<float>(Constants::MissingData));
+    BOOST_REQUIRE(nyq != nullptr);
+    BOOST_REQUIRE(rs->haveNyquistArray());
+
+    rs->postRead(cfg);
+
+    BOOST_CHECK(!rs->haveNyquistArray());
+    BOOST_CHECK_EQUAL(rs->getGlobalNyquistVelocity(), 0.0f);
+  }
+
+  // Case 1b: All-zero / NaN 1D array -> dropped, global == 0.0f
+  {
+    auto rs = RadialSet::Create("Reflectivity", "dBZ", radarLoc, scanTime, 0.5f, 2125.0f, 250.0f, 4, 2);
+    auto nyq = rs->addFloat1D(RadialSet::NyquistVelocity, "MetersPerSecond", { 0 }, 0.0f);
+    BOOST_REQUIRE(nyq != nullptr);
+    nyq->ref()[2] = std::numeric_limits<float>::quiet_NaN();
+    nyq->ref()[3] = -5.0f;
+
+    rs->postRead(cfg);
+
+    BOOST_CHECK(!rs->haveNyquistArray());
+    BOOST_CHECK_EQUAL(rs->getGlobalNyquistVelocity(), 0.0f);
+  }
+
+  // Case 1c: All-MissingData (-99900) 1D array alongside existing valid global Nyquist_Vel -> preserves global
+  {
+    auto rs = RadialSet::Create("Velocity", "MetersPerSecond", radarLoc, scanTime, 0.5f, 2125.0f, 250.0f, 4, 2);
+    rs->setDataAttributeValue("Nyquist_Vel", "28.5", "MetersPerSecond");
+    rs->addFloat1D(RadialSet::NyquistVelocity, "MetersPerSecond", { 0 },
+      static_cast<float>(Constants::MissingData));
+
+    rs->postRead(cfg);
+
+    BOOST_CHECK(!rs->haveNyquistArray());
+    BOOST_CHECK_CLOSE(rs->getGlobalNyquistVelocity(), 28.5f, 0.01f);
+  }
+
+  // Case 2: Uniform valid 1D array -> collapsed into global Nyquist_Vel (both in-memory and across NetCDF round-trip)
+  {
+    auto rs = RadialSet::Create("Velocity", "MetersPerSecond", radarLoc, scanTime, 0.5f, 2125.0f, 250.0f, 4, 2);
+    rs->setDataAttributeValue("Nyquist_Vel", "28.69", "MetersPerSecond");
+    auto nyq = rs->addFloat1D(RadialSet::NyquistVelocity, "MetersPerSecond", { 0 }, 28.69f);
+    BOOST_REQUIRE(nyq != nullptr);
+    nyq->ref()[2] = 28.6904f; // within 1e-3f tolerance
+
+    rs->postRead(cfg);
+
+    BOOST_CHECK(!rs->haveNyquistArray());
+    BOOST_CHECK_CLOSE(rs->getGlobalNyquistVelocity(), 28.69f, 0.01f);
+
+    std::string attrVal;
+    BOOST_REQUIRE(rs->getGlobalAttributes()->getString("Nyquist_Vel-value", attrVal));
+    BOOST_CHECK_CLOSE(std::stof(attrVal), 28.69f, 0.01f);
+    BOOST_REQUIRE(rs->getGlobalAttributes()->getString("Nyquist_Vel-unit", attrVal));
+    BOOST_CHECK_EQUAL(attrVal, "MetersPerSecond");
+
+    const fs::path tempPath = fs::temp_directory_path() / "test_validate_arrays_uniform_nyq.netcdf";
+    fs::remove(tempPath);
+
+    IOConfig writeCfg;
+    writeCfg.set("filepathmode", "direct");
+    writeCfg.set("outputfolder", tempPath.string());
+    writeCfg.set("compress", "false");
+    writeCfg.set("compression", "");
+
+    std::vector<Record> recs;
+    BOOST_REQUIRE(IODataType::write(rs, tempPath.string(), recs, "netcdf", writeCfg));
+    auto rsRead = IODataType::read<RadialSet>(tempPath.string(), "netcdf");
+    BOOST_REQUIRE(rsRead != nullptr);
+    BOOST_CHECK(!rsRead->haveNyquistArray());
+    BOOST_CHECK_CLOSE(rsRead->getGlobalNyquistVelocity(), 28.69f, 0.01f);
+
+    fs::remove(tempPath);
+  }
+
+  // Case 3: Varying valid 1D array + legacy global Nyquist_Vel -> array preserved, globals scrubbed
+  {
+    auto rs = RadialSet::Create("Velocity", "MetersPerSecond", radarLoc, scanTime, 0.5f, 2125.0f, 250.0f, 4, 2);
+    rs->setDataAttributeValue("Nyquist_Vel", "28.69", "MetersPerSecond");
+    rs->setString("Nyquist_Vel", "28.69");
+    auto nyq = rs->addFloat1D(RadialSet::NyquistVelocity, "MetersPerSecond", { 0 }, 0.0f);
+    BOOST_REQUIRE(nyq != nullptr);
+    nyq->ref()[0] = 25.0f;
+    nyq->ref()[1] = 25.0f;
+    nyq->ref()[2] = 32.0f;
+    nyq->ref()[3] = 32.0f;
+
+    rs->postRead(cfg);
+
+    BOOST_REQUIRE(rs->haveNyquistArray());
+    auto nyqPtr = rs->getFloat1DPtr(RadialSet::NyquistVelocity);
+    BOOST_REQUIRE(nyqPtr != nullptr);
+    BOOST_REQUIRE_EQUAL(nyqPtr->size(), 4u);
+    BOOST_CHECK_CLOSE((*nyqPtr)[0], 25.0f, 0.01f);
+    BOOST_CHECK_CLOSE((*nyqPtr)[1], 25.0f, 0.01f);
+    BOOST_CHECK_CLOSE((*nyqPtr)[2], 32.0f, 0.01f);
+    BOOST_CHECK_CLOSE((*nyqPtr)[3], 32.0f, 0.01f);
+
+    std::string dummy;
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel-value", dummy));
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel-unit", dummy));
+    BOOST_CHECK(!rs->getGlobalAttributes()->getString("Nyquist_Vel", dummy));
   }
 }
 

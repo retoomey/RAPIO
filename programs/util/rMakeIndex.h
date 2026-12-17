@@ -2,42 +2,8 @@
 
 #include <rRAPIOProgram.h>
 #include <rDirWalker.h>
-#include <memory>
-#include <vector>
 
 namespace rapio {
-// -----------------------------------------------------------
-// FIXME: Generalize into RAPIO, allow introduction of new parsers if
-// we're trying to read other formats with more complicated time
-// strings. For MRMS/HMRG I think the digit approach handles most
-// cases. But it didn't handle the rap data format.  And I'm sure
-// there are tons of others since nothing is standardized.
-// I think some of Time.h could be moved into a TimeParser class.
-//
-/** Base interface for all time extraction strategies */
-class TimeParser {
-public:
-  TimeParser(const std::string& name) : myName(name){ }
-
-  virtual
-  ~TimeParser() = default;
-
-  /** Name of this time parser */
-  const std::string&
-  getName() const { return myName; }
-
-  /** How many matched strings? */
-  size_t
-  getMatchCount() const { return myMatchCount; }
-
-
-  /** Scan a filename string and attempt to populate the Time object. */
-  virtual bool
-  scan(const std::string& str, Time& set) = 0;
-protected:
-  size_t myMatchCount = 0;
-  std::string myName;
-};
 
 /*
  * Yet another make index.
@@ -104,8 +70,5 @@ protected:
 
   /** The suffix we are hunting such as ".cache" or ".mask" */
   std::string mySuffix;
-
-  /** Our chain of cached time parsers */
-  std::vector<std::shared_ptr<TimeParser> > myParsers;
 };
 }

@@ -135,6 +135,7 @@ rThreadGroup.cc
 rTimeDuration.cc
 rUnit.cc
 rURL.cc
+rURLRecognizer.cc
 rValueCompressor.cc
 rVolumeAlgorithm.cc
 rVolumeValueResolver.cc

@@ -39,8 +39,5 @@ private:
 
   /** Database of keys to settings */
   static std::map<std::string, std::shared_ptr<PTreeNode> > myDatabase;
-
-  /** Database of suffixes to IODatatypes */
-  static std::map<std::string, std::string> mySuffixes;
 };
 }

@@ -3,6 +3,7 @@
 #include "rConfigIODataType.h"
 #include "rColorTerm.h"
 #include "rFactory.h"
+#include "rURLRecognizer.h"
 #include "rDataType.h"
 #include "rMultiDataType.h"
 #include "rStrings.h"
@@ -70,18 +71,20 @@ IODataType::getIOSpecializer(const std::string& name)
 std::shared_ptr<IODataType>
 IODataType::getFactory(std::string& factory, const std::string& path, std::shared_ptr<DataType> dt)
 {
-  // 1. Use the suffix lookup table for empty factory
+  // 1. Use URLRecognizer for empty factory or alias lookup
   if (factory.empty()) {
-    factory = OS::getRootFileExtension(path); // Try suffix as factory
-  }
-  // 1.b Override factory with lookup table
-  std::string alias = ConfigIODataType::getIODataTypeFromSuffix(factory);
-
-  if (!alias.empty()) {
-    if (factory != alias) {
-      fLogInfo("Mapping builder '{}' to '{}' from configuration.", factory, alias);
+    std::string recognized = URLRecognizer::recognizeBuilder(path);
+    if (!recognized.empty()) {
+      factory = recognized;
     }
-    factory = alias; // map from filesuffix to found factory
+  } else {
+    std::string alias = URLRecognizer::recognizeBuilder(factory);
+    if (!alias.empty()) {
+      if (factory != alias) {
+        fLogInfo("Mapping builder '{}' to '{}' from configuration.", factory, alias);
+      }
+      factory = alias;
+    }
   }
 
   // 2. If still no factory, and the datatype exists, try to use the read factory for output
@@ -95,9 +98,11 @@ IODataType::getFactory(std::string& factory, const std::string& path, std::share
   }
 
   // 3. If STILL empty, try the suffix as a factory...might get lucky
-  if (factory.empty()) {
+  if (factory.empty() && !path.empty()) {
     factory = OS::getRootFileExtension(path);
-    fLogSevere("Using file suffix '{}' as builder guess, might put this in configuration file", factory);
+    if (!factory.empty()) {
+      fLogSevere("Using file suffix '{}' as builder guess, might put this in configuration file", factory);
+    }
   }
 
   Strings::toLower(factory);
@@ -455,50 +460,54 @@ IODataType::iPathParse(const std::string& ipath, std::string& aFileName, std::st
   // Well we handle the post = part.  Basically split off an explicit builder "builder:"
 
   // ----------------------------------------------
-  // 1. Try the builder:/pathtofile form
-  // Incoming could look like /folder/path/hmrg:test.gz
-  // or it could be just hmrg:test.gz
-  // I forget why the first case, something with the index. I'd
-  // rather have the builder be always in front.  Maybe with the
-  // input/output refactor we'll solve this.
-  std::string prefix, localFilename;
-  size_t found = ipath.find_last_of("/\\");
+  // 1. Check for leading builder:path (e.g. ar2v:webexample/file or netcdf:http://...)
+  bool splitWorked        = false;
+  const size_t firstSlash = ipath.find_first_of("/\\");
+  const size_t firstColon = ipath.find(':');
 
-  if (found != std::string::npos) {
-    localFilename = ipath.substr(found + 1);
-    prefix        = ipath.substr(0, found) + '/';
-  } else {
-    localFilename = ipath;
-  }
-  // fLogSevere("INCOMING FILE:{}",ipath);
-  // fLogSevere("PREFIX:{}",prefix);
-  // fLogSevere("FINAL:{}",localFilename);
-
-  std::vector<std::string> twoStrings;
-  bool splitWorked = true;
-
-  Strings::splitOnFirst(localFilename, ":", twoStrings);
-  if (twoStrings.size() > 1) { // Ok have a :
-    // I'm gonna allow URL here..so don't make these builders...
-    // You'd have to file=netcdf:http://pathtofile and NOT
-    // file=http://pathtofile which will just try file extension
-    if ((twoStrings[0] == "http") || (twoStrings[0] == "https")) {
-      splitWorked = false;
-    } else {
-      aBuilder  = twoStrings[0];
-      aFileName = prefix + twoStrings[1];
+  if ((firstColon != std::string::npos) &&
+    (firstColon > 0) &&
+    ((firstSlash == std::string::npos) || (firstColon < firstSlash)))
+  {
+    const bool isUrlScheme =
+      (firstColon + 2 < ipath.size() && ipath[firstColon + 1] == '/' && ipath[firstColon + 2] == '/');
+    if (!isUrlScheme) {
+      aBuilder    = ipath.substr(0, firstColon);
+      aFileName   = ipath.substr(firstColon + 1);
+      splitWorked = true;
     }
-  } else {
-    splitWorked = false;
+  }
+
+  // 1.b Also handle /folder/path/builder:file form
+  if (!splitWorked) {
+    std::string prefix, localFilename;
+    const size_t found = ipath.find_last_of("/\\");
+
+    if (found != std::string::npos) {
+      localFilename = ipath.substr(found + 1);
+      prefix        = ipath.substr(0, found) + '/';
+    } else {
+      localFilename = ipath;
+    }
+
+    std::vector<std::string> twoStrings;
+    if (Strings::splitOnFirst(localFilename, ":", twoStrings) && (twoStrings.size() > 1)) {
+      if ((twoStrings[0] != "http") && (twoStrings[0] != "https")) {
+        aBuilder    = twoStrings[0];
+        aFileName   = prefix + twoStrings[1];
+        splitWorked = true;
+      }
+    }
   }
 
   // ----------------------------------------------
-  // Try file extension...
+  // 2. Recognize from filename / extension via URLRecognizer
   if (!splitWorked) {
-    std::string f = ipath;
     aFileName = ipath;
-    // .xml.gz -> "xml", .xml --> "xml"
-    aBuilder = OS::getRootFileExtension(f);
+    aBuilder  = URLRecognizer::recognizeBuilder(ipath);
+    if (aBuilder.empty()) {
+      aBuilder = OS::getRootFileExtension(ipath);
+    }
     if (aBuilder.empty()) {
       fLogInfo("No suffix or given builder for '{}', will try netcdf.", ipath);
       aBuilder = "netcdf";

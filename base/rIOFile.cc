@@ -6,6 +6,7 @@
 #include "rIOURL.h"
 #include "rOS.h"
 #include "rConfigIODataType.h"
+#include "rURLRecognizer.h"
 
 using namespace rapio;
 
@@ -40,10 +41,8 @@ IOFile::writeout(std::shared_ptr<DataType> dt,
 {
   // Get the proxy factory off the file name
   // knownfactory is 'file' of course, but we want to send onto our
-  // proxy builder to do the actual work, so force to extension.
-  const std::string suffix = OS::getRootFileExtension(outputinfo);
-
-  std::string factory = ConfigIODataType::getIODataTypeFromSuffix(suffix);
+  // proxy builder to do the actual work, so force to recognized builder.
+  std::string factory = URLRecognizer::recognizeBuilder(outputinfo);
 
   if (factory == "file") {
     // We don't want to proxy to ourselves and make an infinite loop.

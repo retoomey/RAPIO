@@ -33,6 +33,7 @@ set(RAPIO_TESTS
   rTestTime
   rTestNetwork
   rTestURL
+  rTestURLRecognizer
   rTestValueCompressor
 )
 

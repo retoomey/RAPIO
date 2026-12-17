@@ -3,6 +3,7 @@
 #include "rStrings.h"
 #include "rError.h"
 #include "rFactory.h"
+#include "rURLRecognizer.h"
 #include "rIODataType.h"
 
 #include <memory>
@@ -11,7 +12,6 @@ using namespace rapio;
 
 bool ConfigIODataType::myUseSubDirs = true;
 std::map<std::string, std::shared_ptr<PTreeNode> > ConfigIODataType::myDatabase;
-std::map<std::string, std::string> ConfigIODataType::mySuffixes;
 
 void
 ConfigIODataType::introduceSelf()
@@ -41,14 +41,42 @@ ConfigIODataType::readSettings(std::shared_ptr<PTreeData> d)
       }
 
       // ----------------------------------------------------------
-      // <suffixes> database
-      auto suffixes = datatype->getChildOptional("suffixes");
+      // <rules> / <suffixes> databases
+      auto rulesNode = datatype->getChildOptional("rules");
+      auto suffixes  = datatype->getChildOptional("suffixes");
+      if ((rulesNode != nullptr) || (suffixes != nullptr)) {
+        URLRecognizer::clearRules();
+      }
+
+      if (rulesNode != nullptr) {
+        auto rules = rulesNode->getChildrenPtr("rule");
+        for (auto r: rules) {
+          URLRule rule;
+          rule.name       = r->getAttr("name", std::string(""));
+          rule.pattern    = r->getAttr("pattern", std::string(""));
+          rule.regex      = r->getAttr("regex", std::string(""));
+          rule.io         = r->getAttr("io", std::string(""));
+          rule.timeFormat = r->getAttr("timeFormat", std::string(""));
+          rule.timeGroups = r->getAttr("timeGroups", std::string(""));
+          rule.siteGroup  = r->getAttr("siteGroup", -1);
+          URLRecognizer::addRule(rule);
+        }
+      }
+
+      // ----------------------------------------------------------
+      // Legacy <suffixes> database (translated silently into URLRule)
       if (suffixes != nullptr) {
         auto files = suffixes->getChildrenPtr("file"); // Actual nodes...
         for (auto f: files) {
           const auto suffix = f->getAttr("suffix", std::string(""));
           const auto io     = f->getAttr("io", std::string(""));
-          mySuffixes[suffix] = io;
+          if (!suffix.empty() && !io.empty()) {
+            URLRule rule;
+            rule.name    = suffix;
+            rule.pattern = "*." + suffix;
+            rule.io      = io;
+            URLRecognizer::addRule(rule);
+          }
         }
       }
 
@@ -98,5 +126,5 @@ ConfigIODataType::getSettings(const std::string& key)
 std::string
 ConfigIODataType::getIODataTypeFromSuffix(const std::string& suffix)
 {
-  return mySuffixes[suffix];
+  return URLRecognizer::recognizeBuilder(suffix);
 }

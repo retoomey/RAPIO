@@ -10,6 +10,8 @@
 
 #include "rProcessTimer.h"
 
+#include <cmath>
+
 using namespace rapio;
 using namespace std;
 
@@ -260,19 +262,52 @@ RadialSet::validateArrays(bool warn, float gateWidthMeters)
   }
 
   // -----------------------------------------------------
-  // Enforce mutual exclusivity on read
-  if (haveNyquistArray() && myAttributes) {
-    // If the file gave us an array, scrub out any phantom legacy globals
-    // that might have piggybacked in, so we only have one source of truth.
-    myAttributes->remove("NyquistVelocity");
-    myAttributes->remove("NyquistVelocity-value");
-    myAttributes->remove("NyquistVelocity-unit");
-    myAttributes->remove("Nyquist_Vel");
-    myAttributes->remove("Nyquist_Vel-value");
-    myAttributes->remove("Nyquist_Vel-unit");
-    myAttributes->remove("Nyquist_vel");
-    myAttributes->remove("Nyquist_vel-value");
-    myAttributes->remove("Nyquist_vel-unit");
+  // Inspect and normalize 1D NyquistVelocity array on read
+  if (haveNyquistArray()) {
+    auto nyqPtr     = getFloat1DPtr(NyquistVelocity);
+    bool anyValid   = false;
+    bool allValid   = (nyqPtr != nullptr) && !nyqPtr->empty();
+    bool allUniform = allValid;
+    float firstVal  = 0.0f;
+
+    if (nyqPtr != nullptr) {
+      for (size_t i = 0; i < nyqPtr->size(); ++i) {
+        const float v    = (*nyqPtr)[i];
+        const bool valid = std::isfinite(v) && Constants::isGood(v) && (v > 0.0f);
+        if (valid) {
+          if (!anyValid) {
+            firstVal = v;
+            anyValid = true;
+          } else if (std::abs(v - firstVal) > 1e-3f) {
+            allUniform = false;
+          }
+        } else {
+          allValid   = false;
+          allUniform = false;
+        }
+      }
+    }
+
+    if (!anyValid) {
+      // All-missing/invalid dummy array (e.g., legacy WDSSII -99900): drop it
+      // so it does not mask getGlobalNyquistVelocity().
+      deleteArrayName(NyquistVelocity);
+    } else if (allValid && allUniform) {
+      // Uniform valid 1D array: collapse into global Nyquist_Vel attribute
+      // (deletes 1D array, scrubs legacy Nyquist* globals, sets Nyquist_Vel).
+      setGlobalNyquistVelocity(firstVal);
+    } else if (myAttributes) {
+      // Varying valid 1D array: keep array as sole source of truth and scrub globals.
+      myAttributes->remove("NyquistVelocity");
+      myAttributes->remove("NyquistVelocity-value");
+      myAttributes->remove("NyquistVelocity-unit");
+      myAttributes->remove("Nyquist_Vel");
+      myAttributes->remove("Nyquist_Vel-value");
+      myAttributes->remove("Nyquist_Vel-unit");
+      myAttributes->remove("Nyquist_vel");
+      myAttributes->remove("Nyquist_vel-value");
+      myAttributes->remove("Nyquist_vel-unit");
+    }
   }
 } // RadialSet::validateArrays
 

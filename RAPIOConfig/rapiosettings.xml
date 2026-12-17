@@ -87,33 +87,40 @@ Information needed:
   -->
   <sparse mode="guess" threshold="0.75" />
 
-<!-- Lookup table from file endings to io type.  Typically used with the
-   file index or file output for direct read/write.  This information is
-   normally in the metadata of the index.  Don't worry about compression
-   endings like .gz, those are auto recognized by RAPIO -->
-  <suffixes>
-    <file suffix="nc" io="netcdf"/>
-    <file suffix="netcdf" io="netcdf"/>
-    <file suffix="hd5" io="hdf5"/>
-    <file suffix="hdf5" io="hdf5"/>
-    <file suffix="png" io="image"/>
-    <file suffix="jpg" io="image"/>
-    <file suffix="mrmstile" io="image"/>
-    <file suffix="xml" io="xml"/>
-    <file suffix="json" io="yaml"/>
-    <file suffix="raw" io="raw"/>
-    <file suffix="shp" io="gdal"/>
-    <file suffix="txt" io="text"/>
-    <file suffix="csv" io="csv"/>
-    <file suffix="grib2" io="wgrib"/>
-    <file suffix="gb2" io="wgrib"/>
-    <file suffix="grb2" io="wgrib"/>
-    <file suffix="pal" io="file"/>
-    <file suffix="nids" io="nids"/>
-    <file suffix="ar2v" io="ar2v"/>
-    <file suffix="yaml" io="yaml"/>
-    <file suffix="yml" io="yaml"/>
-  </suffixes>
+<!-- Lookup rules from filename pattern/regex to io type, ordered most specific to most general.
+   Typically used with the file index or file output for direct read/write.  Don't worry about
+   compression endings like .gz, those are auto stripped by URLRecognizer before matching. -->
+  <rules>
+    <!-- Specific multi-field filename patterns -->
+    <rule name="MDM" pattern="*_V06_MDM" io="mdm" regex="^([A-Z0-9]{4})(\d{8})_(\d{6})" siteGroup="1" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
+    <rule name="NEXRAD_V06" pattern="*_V06" io="ar2v" regex="^([A-Z0-9]{4})(\d{8})_(\d{6})" siteGroup="1" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
+    <rule name="HMRG" io="hmrg" regex="^([A-Za-z0-9_]+)\.(\d{8})\.(\d{6})$" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
+    <rule name="RAP" pattern="rap_*_*" io="wgrib" regex="_(\d{8})_(\d{4})_" timeFormat="%Y%m%d%H%M" timeGroups="1,2"/>
+
+    <!-- Standard extension rules -->
+    <rule pattern="*.nc" io="netcdf"/>
+    <rule pattern="*.netcdf" io="netcdf"/>
+    <rule pattern="*.hd5" io="hdf5"/>
+    <rule pattern="*.hdf5" io="hdf5"/>
+    <rule pattern="*.png" io="image"/>
+    <rule pattern="*.jpg" io="image"/>
+    <rule pattern="*.mrmstile" io="image"/>
+    <rule pattern="*.xml" io="xml"/>
+    <rule pattern="*.json" io="yaml"/>
+    <rule pattern="*.raw" io="raw"/>
+    <rule pattern="*.shp" io="gdal"/>
+    <rule pattern="*.txt" io="text"/>
+    <rule pattern="*.csv" io="csv"/>
+    <rule pattern="*.grib2" io="wgrib"/>
+    <rule pattern="*.gb2" io="wgrib"/>
+    <rule pattern="*.grb2" io="wgrib"/>
+    <rule pattern="*.pal" io="file"/>
+    <rule pattern="*.nids" io="nids"/>
+    <rule pattern="*.ar2v" io="ar2v"/>
+    <rule pattern="*.mdm" io="mdm"/>
+    <rule pattern="*.yaml" io="yaml"/>
+    <rule pattern="*.yml" io="yaml"/>
+  </rules>
 
 <!-- Settings for the built in XML reader --> 
   <io names="xml W2ALGS">
@@ -231,6 +238,10 @@ Information needed:
   </io>
 
   <io names="nexrad ar2v" module="librapionexrad.so">
+    <output />
+  </io>
+
+  <io names="mdm" module="librapiomdm.so">
     <output />
   </io>
 
