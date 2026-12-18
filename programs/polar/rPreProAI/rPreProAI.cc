@@ -66,6 +66,12 @@ rPreProAI::processPreProAI()
   std::shared_ptr<RadialSet> Zdr   = myDataMap[radar_name + "_Zdr"];
   std::shared_ptr<RadialSet> PhiDP = myDataMap[radar_name + "_PhiDP"];
 
+  if (!Ref) {
+      fLogSevere("DQ test Reflectivity missing, abort");
+      fLogSevere("DQ Reflectivity failed, return without processing: ");
+      return;
+  }
+
   size_t numRadials = Ref->getNumRadials();
   auto azRef        = Ref->getAzimuthRef();
   auto azCC         = CC->getAzimuthRef();
@@ -73,12 +79,8 @@ rPreProAI::processPreProAI()
   bool DQ_test = true;
   bool abort   = false;
 
-  if (DQ_test) {
-    if (!Ref) {
-      fLogSevere("DQ test Reflectivity missing, abort");
-      abort = true;
-    }
 
+  if (DQ_test) {
     if (!CC) {
       fLogSevere("DQ test RhoHV missing, abort");
       abort = true;
@@ -160,9 +162,9 @@ rPreProAI::processPreProAI()
   //First compute stdPhiDP:
   std::shared_ptr<RadialSet> stdPhiDP = compute_std_PhiDP(PhiDP);
   // 9 gate on WSR-88D
-  std::shared_ptr<RadialSet> short_Kdp = compute_Kdp_postStd(short_PhiDP, stdPhiDP, CC, 2250.);
+  std::shared_ptr<RadialSet> short_Kdp = compute_Kdp_postStd(short_PhiDP, CC, stdPhiDP, 2250.);
   // 25 gate on WSR-88D
-  std::shared_ptr<RadialSet> long_Kdp = compute_Kdp_postStd(long_PhiDP, stdPhiDP, CC, 6250.);
+  std::shared_ptr<RadialSet> long_Kdp = compute_Kdp_postStd(long_PhiDP, CC, stdPhiDP, 6250.);
 
   // combine the Kdp based on a Z threshold. Use short Kdp where Z > 40;
   // FIXME: improve this by melding the data around the threshold rather than a simple step jump
