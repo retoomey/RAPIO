@@ -14,20 +14,23 @@ install(TARGETS rGrib2Reader
 )
 
 ##################################################################
-# Make the rWebGUI here, since the RESTserver builds with em++
-# and we'll build with normal c++ compiler
-if (RAPIO_BUILD_WEB_MODULE)
-  add_executable(rWebGUI
-    RESTserver/rWebGUI.cc
-  )
-  target_link_libraries(rWebGUI PRIVATE rapio)
-  install(TARGETS rWebGUI
-     DESTINATION ${CMAKE_INSTALL_BINDIR}
-  )
-
-  # Don't build anything else or comflict with em++
-  #add_subdirectory(RESTserver)
-endif (RAPIO_BUILD_WEB_MODULE)
+# REST Tile Server (WMS/TMS/MVT/GeoJSON + static Leaflet/OpenLayers viewers)
+add_executable(rTileServer
+  RESTserver/rTileServer.cc
+)
+target_link_libraries(rTileServer PRIVATE rapio)
+target_include_directories(rTileServer PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/RESTserver)
+install(TARGETS rTileServer
+   DESTINATION ${CMAKE_INSTALL_BINDIR}
+)
+install(FILES
+  RESTserver/web/favicon.ico
+  RESTserver/web/leafletWMS.html
+  RESTserver/web/leafletTMS.html
+  RESTserver/web/openlayersTMS.html
+  RESTserver/web/testmvt.html
+  DESTINATION ${CMAKE_INSTALL_BINDIR}/web
+)
 
 ##################################################################
 # Algorithms

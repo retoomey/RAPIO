@@ -66,7 +66,7 @@ RAPIO is organized into several dedicated folders, each focusing on a specific a
   Python utilities for processing and filtering data, complementing the core functionality of RAPIO.
 
 ## Main Algorithms
-* WebGUI -- REST API tile server for interacting with formats supported by RAPIO/MRMS.  It is used to generate the [example images](#example-images).  It is a helper tool for developers and not a main purpose of RAPIO.
+* rTileServer -- REST API tile server for interacting with formats supported by RAPIO/MRMS.  It is used to generate the [example images](#example-images).  It is a helper tool for developers and not a main purpose of RAPIO.
 * Fusion -- Fusion is a dynamic volume multi-radar merger algorithm suite of several supporting algorithms.
 
 ## Main Tools

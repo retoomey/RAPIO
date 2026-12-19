@@ -4,11 +4,11 @@
 #include <mutex>
 
 namespace rapio {
-class RAPIOWebGUI : public RAPIOProgram {
+class RAPIOTileServer : public RAPIOProgram {
 public:
 
   /** Create tile algorithm */
-  RAPIOWebGUI(){ };
+  RAPIOTileServer(){ };
 
   /** Declare extra command line plugins */
   virtual void

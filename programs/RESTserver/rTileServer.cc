@@ -1,4 +1,4 @@
-#include "rWebGUI.h"
+#include "rTileServer.h"
 #include "rGDALDataType.h"
 #include "rVectorDataType.h"
 
@@ -35,16 +35,16 @@ using namespace rapio;
  * @author Robert Toomey
  **/
 void
-RAPIOWebGUI::declarePlugins()
+RAPIOTileServer::declarePlugins()
 {
   // We're a web server, add port option.
   PluginWebserver::declare(this, "port");
 }
 
 void
-RAPIOWebGUI::declareOptions(RAPIOOptions& o)
+RAPIOTileServer::declareOptions(RAPIOOptions& o)
 {
-  o.setDescription("RAPIO Tile Algorithm");
+  o.setDescription("RAPIO Tile Server");
   o.setAuthors("Robert Toomey");
 
   o.optional("i", "", "Initial file to use on startup (for quick web browsing).");
@@ -58,7 +58,7 @@ RAPIOWebGUI::declareOptions(RAPIOOptions& o)
 
 /** RAPIOAlgorithms process options on start up */
 void
-RAPIOWebGUI::processOptions(RAPIOOptions& o)
+RAPIOTileServer::processOptions(RAPIOOptions& o)
 {
   // Humm webserver should be getting these passed in, right?
   myOverride.set("cols", "256");
@@ -86,11 +86,17 @@ RAPIOWebGUI::processOptions(RAPIOOptions& o)
     cache = "CACHE";
   }
   myOverride.set("tilecachefolder", cache);
+
+  std::string root = o.getString("root");
+  if (!root.empty()) {
+    myRoot = root;
+  }
 }
 
 void
-RAPIOWebGUI::processNewData(rapio::RAPIOData& d)
+RAPIOTileServer::processNewData(rapio::RAPIOData& d)
 {
+  (void)d;
   // We don't use the record/asynchronous load.  Filename will
   // be passed in the web message
 } // RAPIOTileAlg::processNewData
@@ -171,7 +177,7 @@ getCachedVectorLayer(std::shared_ptr<DataType> targetData, const std::string& re
       auto genericLayer = gdalData->getLayer(layerName);
       auto vectorData   = std::dynamic_pointer_cast<VectorDataType>(genericLayer);
       if (!vectorData) {
-        fLogSevere("WebGUI: Requested layer '{}' is not a valid Vector layer.", layerName);
+        fLogSevere("TileServer: Requested layer '{}' is not a valid Vector layer.", layerName);
       }
       return vectorData;
     }
@@ -413,7 +419,7 @@ getJSONTimeList(const std::string& product, const std::string& subtype)
 }
 
 std::string
-RAPIOWebGUI::resolveDatasetId(const WebMessage& w)
+RAPIOTileServer::resolveDatasetId(const WebMessage& w)
 {
   // 1. Explicitly requested via query parameter (e.g., ?dataset=my_file.nc)
   if (w.getMap().count("dataset") && !w.getMap().at("dataset").empty()) {
@@ -437,8 +443,9 @@ RAPIOWebGUI::resolveDatasetId(const WebMessage& w)
 }
 
 void
-RAPIOWebGUI::handlePathUI(WebMessage& w, std::vector<std::string>& pieces)
+RAPIOTileServer::handlePathUI(WebMessage& w, std::vector<std::string>& pieces)
 {
+  (void)pieces;
   // Ok for now make json by hand.  We need to get the javascript to react
   std::stringstream json;
 
@@ -457,7 +464,7 @@ RAPIOWebGUI::handlePathUI(WebMessage& w, std::vector<std::string>& pieces)
 }
 
 void
-RAPIOWebGUI::handlePathData(WebMessage& w, std::vector<std::string>& pieces)
+RAPIOTileServer::handlePathData(WebMessage& w, std::vector<std::string>& pieces)
 {
   // We have to create a RECORD from the stuff passed in.
   // Then create a RAPIOData?  Have to cache the datatype somehow or it will be snail slow
@@ -535,8 +542,10 @@ RAPIOWebGUI::handlePathData(WebMessage& w, std::vector<std::string>& pieces)
 }
 
 void
-RAPIOWebGUI::handleColorMap(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handleColorMap(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
+  (void)pieces;
+  (void)settings;
   std::string datasetId = resolveDatasetId(w);
   auto targetData       = getOrLoadDataset(datasetId);
 
@@ -562,8 +571,10 @@ RAPIOWebGUI::handleColorMap(WebMessage& w, std::vector<std::string>& pieces, IOC
 }
 
 void
-RAPIOWebGUI::handleSVG(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handleSVG(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
+  (void)pieces;
+  (void)settings;
   std::string datasetId = resolveDatasetId(w);
   auto targetData       = getOrLoadDataset(datasetId);
 
@@ -583,7 +594,7 @@ RAPIOWebGUI::handleSVG(WebMessage& w, std::vector<std::string>& pieces, IOConfig
 }
 
 void
-RAPIOWebGUI::serveTile(WebMessage& w, std::shared_ptr<DataType> targetData, std::string& pathout, IOConfig& settings)
+RAPIOTileServer::serveTile(WebMessage& w, std::shared_ptr<DataType> targetData, std::string& pathout, IOConfig& settings)
 {
   TilePayload payload;
   std::string suffix = settings.get("suffix");
@@ -708,13 +719,14 @@ RAPIOWebGUI::serveTile(WebMessage& w, std::shared_ptr<DataType> targetData, std:
     std::ofstream outFile(pathout, std::ios::binary);
     if (outFile) { outFile.write(payload.data.data(), payload.data.size()); }
   } catch (const std::exception& e) {
-    fLogSevere("WebGUI: Failed to write disk cache for {}: {}", pathout, e.what());
+    fLogSevere("TileServer: Failed to write disk cache for {}: {}", pathout, e.what());
   }
-} // RAPIOWebGUI::serveTile
+} // RAPIOTileServer::serveTile
 
 void
-RAPIOWebGUI::handlePathWMS(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handlePathWMS(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
+  (void)pieces;
   // 1. Determine which dataset the frontend is requesting
   std::string datasetId = resolveDatasetId(w);
 
@@ -757,10 +769,10 @@ RAPIOWebGUI::handlePathWMS(WebMessage& w, std::vector<std::string>& pieces, IOCo
 
   // 3. Serve with target data
   serveTile(w, targetData, pathout, settings);
-} // RAPIOWebGUI::handlePathWMS
+} // RAPIOTileServer::handlePathWMS
 
 void
-RAPIOWebGUI::handlePathMVT(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handlePathMVT(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
   // 1. Determine which dataset the frontend is requesting
   std::string datasetId = resolveDatasetId(w);
@@ -793,10 +805,10 @@ RAPIOWebGUI::handlePathMVT(WebMessage& w, std::vector<std::string>& pieces, IOCo
 
   // Pass the targetData into serveTile
   serveTile(w, targetData, pathout, settings);
-} // RAPIOWebGUI::handlePathMVT
+} // RAPIOTileServer::handlePathMVT
 
 void
-RAPIOWebGUI::handlePathTMS(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handlePathTMS(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
   // 1. Determine which dataset the frontend is requesting
   std::string datasetId = resolveDatasetId(w);
@@ -837,10 +849,10 @@ RAPIOWebGUI::handlePathTMS(WebMessage& w, std::vector<std::string>& pieces, IOCo
 
   // 4. Pass the explicitly loaded dataset into the serving logic
   serveTile(w, targetData, pathout, settings);
-} // RAPIOWebGUI::handlePathTMS
+} // RAPIOTileServer::handlePathTMS
 
 void
-RAPIOWebGUI::handlePathGeoJSON(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
+RAPIOTileServer::handlePathGeoJSON(WebMessage& w, std::vector<std::string>& pieces, IOConfig& settings)
 {
   // 1. Determine which dataset the frontend is requesting
   std::string datasetId = resolveDatasetId(w);
@@ -875,10 +887,10 @@ RAPIOWebGUI::handlePathGeoJSON(WebMessage& w, std::vector<std::string>& pieces, 
 
   // 3. Serve with target data
   serveTile(w, targetData, pathout, settings);
-} // RAPIOWebGUI::handlePathGeoJSON
+} // RAPIOTileServer::handlePathGeoJSON
 
 void
-RAPIOWebGUI::handlePathDefault(WebMessage& w)
+RAPIOTileServer::handlePathDefault(WebMessage& w)
 {
   // First try to get the file
   std::string path = w.getPath();
@@ -922,10 +934,10 @@ RAPIOWebGUI::handlePathDefault(WebMessage& w)
   std::string loc = myRoot + path;
 
   w.setFile(loc); // Web server handles the cases
-} // RAPIOWebGUI::handlePathDefault
+} // RAPIOTileServer::handlePathDefault
 
 void
-RAPIOWebGUI::logWebMessage(const WebMessage& w)
+RAPIOTileServer::logWebMessage(const WebMessage& w)
 {
   std::ofstream myfile;
 
@@ -939,7 +951,7 @@ RAPIOWebGUI::logWebMessage(const WebMessage& w)
 }
 
 void
-RAPIOWebGUI::handleOverrides(const std::map<std::string, std::string>& params,
+RAPIOTileServer::handleOverrides(const std::map<std::string, std::string>& params,
   IOConfig                                 & settings)
 {
   // Filter web GET params into ours if needed, WMS/TMS can use
@@ -983,10 +995,10 @@ RAPIOWebGUI::handleOverrides(const std::map<std::string, std::string>& params,
     settings.set("suffix", "png");
   }
   if ((settings.get("suffix") == "png") && (settings.has("quality") == 0)) { settings.set("quality", "10"); }
-} // RAPIOWebGUI::handleOverrides
+} // RAPIOTileServer::handleOverrides
 
 void
-RAPIOWebGUI::processWebMessage(std::shared_ptr<WebMessage> wsp)
+RAPIOTileServer::processWebMessage(std::shared_ptr<WebMessage> wsp)
 {
   fLogInfo("Request: {}", wsp->getPath());
   auto& w = *wsp;
@@ -1077,11 +1089,12 @@ RAPIOWebGUI::processWebMessage(std::shared_ptr<WebMessage> wsp)
     // Default path webpage, probably table of contents or something
     handlePathDefault(w);
   }
-} // RAPIOWebGUI::processWebMessage
+} // RAPIOTileServer::processWebMessage
 
 void
-RAPIOWebGUI::handleProxy(WebMessage& w, std::vector<std::string>& pieces)
+RAPIOTileServer::handleProxy(WebMessage& w, std::vector<std::string>& pieces)
 {
+  (void)pieces;
   auto params = w.getMap();
 
   if (params.count("url") == 0) {
@@ -1114,10 +1127,10 @@ RAPIOWebGUI::handleProxy(WebMessage& w, std::vector<std::string>& pieces)
     w.setMessage("Error: Failed to fetch target URL", "text/plain");
     w.setError(502); // Bad Gateway
   }
-} // RAPIOWebGUI::handleProxy
+} // RAPIOTileServer::handleProxy
 
 void
-RAPIOWebGUI::execute()
+RAPIOTileServer::execute()
 {
   // Plugins (in particular we use the webserver plugin)
   for (auto p: myPlugins) {
@@ -1146,14 +1159,14 @@ RAPIOWebGUI::execute()
     new ProcessTimer("Web server total runtime"));
 
   EventLoop::doEventLoop();
-} // RAPIOWebGUI::execute
+} // RAPIOTileServer::execute
 
 std::shared_ptr<DataType>
-RAPIOWebGUI::getOrLoadDataset(const std::string& layerId)
+RAPIOTileServer::getOrLoadDataset(const std::string& layerId)
 {
   // 1. Guard against empty requests
   if (layerId.empty()) {
-    fLogSevere("WebGUI: No dataset requested, no startup file, and cache is empty.");
+    fLogSevere("TileServer: No dataset requested, no startup file, and cache is empty.");
     return nullptr;
   }
 
@@ -1172,7 +1185,7 @@ RAPIOWebGUI::getOrLoadDataset(const std::string& layerId)
 
   IODataType::iPathParse(layerId, aFile, aBuilder);
 
-  fLogInfo("WebGUI: Cache miss. Lazy-loading dataset '{}'", aFile);
+  fLogInfo("TileServer: Cache miss. Lazy-loading dataset '{}'", aFile);
   auto dataset = IODataType::readDataType(aFile, aBuilder);
 
   // 4. Store successful loads in the cache (Thread-safe write)
@@ -1183,15 +1196,15 @@ RAPIOWebGUI::getOrLoadDataset(const std::string& layerId)
   }
 
   // 5. Fail gracefully
-  fLogSevere("WebGUI: Failed to load requested dataset: {}", layerId);
+  fLogSevere("TileServer: Failed to load requested dataset: {}", layerId);
   return nullptr;
-} // RAPIOWebGUI::getOrLoadDataset
+} // RAPIOTileServer::getOrLoadDataset
 
 int
 main(int argc, char * argv[])
 {
   // Create and run a tile alg
-  RAPIOWebGUI alg = RAPIOWebGUI();
+  RAPIOTileServer alg = RAPIOTileServer();
 
   alg.executeFromArgs(argc, argv);
 }

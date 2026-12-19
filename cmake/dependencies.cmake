@@ -17,10 +17,8 @@
 # whereas a hash is an anonymous reference that Git cannot 
 # "find" without first downloading the broader history to locate it.
 
-# Web GUI
+# REST / Tile Server
 set(SIMPLE_WEB_SERVER_GIT_TAG "v3.1.1") # Release Oct 21, 2020
-set(IMGUI_GIT_TAG      "v1.90.4")
-set(EMSCRIPTEN_GIT_TAG "3d6d8ee") # Release 3.1.74 Dec 13, 2024
 
 # WGRIB2 / G2C (need to match versions pretty close here)
 #set(G2C_GIT_TAG        "cc3e5b6") # Tag for the version 1.8.0 release Oct 27, 2023

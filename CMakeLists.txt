@@ -46,14 +46,6 @@ option(RAPIO_USE_PCH "Enable Precompiled Headers to accelerate build times" ON)
 # will increase compile chances.
 option(RAPIO_BUILD_MRMS "Force libraries for MRMS NSSL environment" YES)
 
-# Webserver stuff are conditional for moment. This is my imgui/emscripten
-# experiment alpha
-# Since it uses a cross compiler (em++) we make it an external project
-# to avoid stomping on us.
-# Building this oracle 9.  I'm sure on other OS it will need a ton of work
-# Turn on if you love experiments.
-#
-option(RAPIO_BUILD_WEB_MODULE "Build Experimental IMGU/EMSCRIPTEN Display" NO)
 # Examples with option to turn off since it will grow probably
 option(RAPIO_BUILD_EXAMPLES "Build example directory rexample" YES)
 
@@ -471,25 +463,6 @@ add_subdirectory(programs)
 if(RAPIO_BUILD_TESTS)
   add_subdirectory(tests)
 endif()
-
-if (RAPIO_BUILD_WEB_MODULE)
-  ExternalProject_Add(
-    rapioweb
-    SOURCE_DIR ${CMAKE_SOURCE_DIR}/programs/RESTserver
-    CMAKE_ARGS 
-      -DCMAKE_INSTALL_PREFIX=${CMAKE_INSTALL_PREFIX}
-      -DIMGUI_GIT_TAG=${IMGUI_GIT_TAG}
-      -DEMSCRIPTEN_GIT_TAG=${EMSCRIPTEN_GIT_TAG}
-    # Always build (so if we change the RESTserver/* it will catch it)
-    BUILD_ALWAYS 1
-  )
-
-  add_custom_target(buildweb
-    COMMAND "ls -l"
-    DEPENDS rapioweb
-  )
-  # Bad: add_subdirectory(RESTserver)
-endif (RAPIO_BUILD_WEB_MODULE)
 
 # Install the library and headers from the base library
 # Supposedly best practice is to do it top level.

@@ -65,7 +65,7 @@ public:
 
   /** Write our raw mrms data tile (for the imgui)
    * FIXME: to be honest it doesn't use the library, it's just here for
-   * convenience from rWebGUI.  Probably should move into rWebGUI or
+   * convenience from rTileServer.  Probably should move into rTileServer or
    * be a special module.  This is for our experimental data tiles */
   bool
   writeMRMSTile(std::shared_ptr<DataType> dt, const std::string& filename);
