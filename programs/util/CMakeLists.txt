@@ -45,19 +45,6 @@ install(TARGETS rMakeIndex
 )
 
 ##################################################################
-# MakeFakeRadarData 
-# FIXME: Not sure if we're keeping this. I'm experimenting with
-# a fakeIndex generator API which may be better
-add_executable(rMakeFakeRadarData
-  rMakeFakeRadarData.cc
-)
-target_link_libraries(rMakeFakeRadarData rapio)
-target_include_directories(rMakeFakeRadarData PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-install(TARGETS rMakeFakeRadarData
-   DESTINATION ${CMAKE_INSTALL_BINDIR}
-)
-
-##################################################################
 # MakeTerrain 
 add_executable(rMakeTerrain
   rMakeTerrain.cc
@@ -115,4 +102,5 @@ install(TARGETS rGetColorMap
 install_python("makeindex.py" ${CMAKE_CURRENT_SOURCE_DIR})
 
 add_subdirectory(makeLTAR)
+#add_subdirectory(rrun)
 
