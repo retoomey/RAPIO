@@ -1,144 +1,229 @@
 #include "rIOFakeDataType.h"
 
-#include "rFactory.h"
-#include "rStrings.h"
+#include "rColorTerm.h"
 #include "rError.h"
-#include "rIOURL.h"
-#include "rOS.h"
+#include "rFactory.h"
+#include "rIOConfig.h"
 #include "rIOFakeDataGenerator.h"
-
+#include "rGridGenerator.h"
 #include "rRadarGenerator.h"
+
+#include <atomic>
+#include <map>
+#include <mutex>
 
 using namespace rapio;
 
-std::string
-IOFakeDataType::getHelpString(const std::string & /*key*/)
+namespace {
+std::mutex&
+registryMutex()
 {
-  std::string help = "Fake DataType builder (Used by fake index.  Read only)";
+  static std::mutex mtx;
 
-  return help;
+  return mtx;
+}
+
+std::map<std::string, std::weak_ptr<IOFakeDataGenerator> >&
+instanceRegistry()
+{
+  static std::map<std::string, std::weak_ptr<IOFakeDataGenerator> > reg;
+
+  return reg;
+}
+
+std::atomic<uint64_t> gNextInstanceId{ 1 };
+
+void
+pruneExpiredLocked(std::map<std::string, std::weak_ptr<IOFakeDataGenerator> >& reg)
+{
+  for (auto it = reg.begin(); it != reg.end();) {
+    if (it->second.expired()) {
+      it = reg.erase(it);
+    } else {
+      ++it;
+    }
+  }
+}
+} // namespace
+
+std::string
+IOFakeDataType::getHelpString(const std::string& /*key*/)
+{
+  return "Fake DataType builder (used by fake index or direct fake reads; read-only).";
+}
+
+void
+IOFakeDataType::ensureInitialized()
+{
+  static std::once_flag initFlag;
+
+  std::call_once(initFlag, []() {
+    RadarGenerator::introduceSelf();
+    GridGenerator::introduceSelf();
+  });
 }
 
 void
 IOFakeDataType::initialize()
 {
-  static bool initialized = false;
-
-  if (!initialized) {
-    // Bootstrap all available fake data plugins.
-    // As you add new generators (e.g., GridGenerator), call their introduceSelf() here.
-    RadarGenerator::introduceSelf();
-
-    initialized = true;
-  }
+  ensureInitialized();
 }
 
-Record
-IOFakeDataType::generateRecord(const std::string& fullParams, const Time& time)
+std::string
+IOFakeDataType::introduceHelp()
 {
-  std::cout << ")))))))))))))GENERATE " << fullParams << "\n";
-  std::string genName;
-  size_t pos = fullParams.find(':');
+  ensureInitialized();
+  std::string help;
 
-  if (pos != std::string::npos) {
-    genName = fullParams.substr(0, pos);
-  } else {
-    genName = fullParams;
+  help += "Format: fake=<generator>[/<target>][?key=val&...]\n";
+  help +=
+    "Common options: start=<time|now>, end=<time>, count=<N>, dt=<sec>, poll_ms=<ms>, seed=<N>, products=<list>\n";
+  help += ColorTerm::blue() + "Registered generators:" + ColorTerm::reset() + "\n";
+
+  const auto all = Factory<IOFakeDataGenerator>::getAll();
+
+  for (const auto& [name, proto] : all) {
+    help += "  " + ColorTerm::red() + name + ColorTerm::reset() + " : " + proto->getHelpString() + "\n";
+  }
+  return help;
+}
+
+std::shared_ptr<IOFakeDataGenerator>
+IOFakeDataType::createGenerator(const std::string& rawSpec)
+{
+  ensureInitialized();
+
+  FakeSpec spec;
+
+  if (!IOFakeDataGenerator::parseSpec(rawSpec, spec)) {
+    fLogSevere("Invalid fake generator spec: '{}'", rawSpec);
+    return nullptr;
   }
 
-  auto gen = Factory<IOFakeDataGenerator>::get(genName);
+  auto proto = Factory<IOFakeDataGenerator>::get(spec.generatorName);
 
-  if (gen) {
-    fLogDebug("Record {}", gen->generateRecord(fullParams, time));
-    return gen->generateRecord(fullParams, time);
+  if (!proto) {
+    fLogSevere("IOFakeDataType could not find generator plugin: '{}' (from '{}')",
+      spec.generatorName, rawSpec);
+    return nullptr;
   }
 
-  fLogSevere("----IOFakeDataType could not find generator plugin: '{}'", genName);
-  return Record();
+  return proto->create(spec);
+}
+
+std::string
+IOFakeDataType::registerInstance(std::shared_ptr<IOFakeDataGenerator> instance)
+{
+  if (!instance) {
+    return "";
+  }
+  const uint64_t id       = gNextInstanceId.fetch_add(1, std::memory_order_relaxed);
+  const std::string token = "@" + std::to_string(id);
+
+  std::lock_guard<std::mutex> lock(registryMutex());
+  auto& reg = instanceRegistry();
+
+  pruneExpiredLocked(reg);
+  reg[token] = instance;
+  return token;
+}
+
+void
+IOFakeDataType::unregisterInstance(const std::string& token)
+{
+  if (token.empty()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(registryMutex());
+  auto& reg = instanceRegistry();
+
+  reg.erase(token);
+  pruneExpiredLocked(reg);
+}
+
+std::shared_ptr<IOFakeDataGenerator>
+IOFakeDataType::findInstance(const std::string& token)
+{
+  if (token.empty()) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(registryMutex());
+  auto& reg = instanceRegistry();
+  auto it   = reg.find(token);
+
+  if (it == reg.end()) {
+    return nullptr;
+  }
+  auto sp = it->second.lock();
+
+  if (!sp) {
+    reg.erase(it);
+  }
+  return sp;
 }
 
 std::shared_ptr<DataType>
-IOFakeDataType::createDataType(IOConfig&)
+IOFakeDataType::createDataType(IOConfig& config)
 {
+  ensureInitialized();
+
   auto * r = Record::getCreatingRecord();
 
-  if (r == nullptr) {
-    fLogSevere("No creating record available, can't create fake data.");
+  if (r != nullptr) {
+    const auto& params = r->getParams();
+    if (params.size() < 2) {
+      fLogSevere("Record missing parameters to determine fake generator plugin.");
+      return nullptr;
+    }
+
+    const std::string& tokenOrSpec = params[1];
+    std::shared_ptr<IOFakeDataGenerator> inst;
+    if (!tokenOrSpec.empty() && (tokenOrSpec.front() == '@')) {
+      inst = findInstance(tokenOrSpec);
+      if (!inst) {
+        fLogSevere("Fake generator instance '{}' is no longer active.", tokenOrSpec);
+        return nullptr;
+      }
+    } else {
+      inst = createGenerator(tokenOrSpec);
+      if (!inst) {
+        return nullptr;
+      }
+    }
+
+    return inst->createDataType(*r);
+  }
+
+  // Direct non-Record read: e.g. IODataType::read("radar/KTLX?...", "fake")
+  std::string rawSpec = config.getParams();
+
+  if (rawSpec.empty()) {
+    rawSpec = config.get("filename");
+  }
+  if (rawSpec.empty()) {
+    rawSpec = config.get("url");
+  }
+  if (rawSpec.empty()) {
+    fLogSevere("No creating record or generator spec available for fake data read.");
     return nullptr;
   }
-  auto params = r->getParams();
 
-  if (params.size() < 2) {
-    fLogSevere("Record missing parameters to determine fake generator plugin.");
+  auto inst = createGenerator(rawSpec);
+
+  if (!inst) {
     return nullptr;
   }
-  std::string fullParams = params[1];
 
-  // Same code as ArrayPipeline
-  std::string type, genparams;
-  char delimiter = ':';
-  size_t pos     = fullParams.find(delimiter);
+  const auto recs = inst->generateRecords(0, inst->getStartTime(), rawSpec);
 
-  if (pos != std::string::npos) {
-    type      = fullParams.substr(0, pos);
-    genparams = fullParams.substr(pos + 1);
-  } else {
-    type      = fullParams;
-    genparams = "";
+  if (recs.empty()) {
+    return nullptr;
   }
-
-  // FIXME: fullParams is radar:KTLX
-  auto gen = Factory<IOFakeDataGenerator>::get(type);
-
-  if (gen) {
-    // Pass params to the subclass.
-    return gen->createDataType(*r);
-  }
-
-  fLogSevere("IOFakeDataType could not find generator plugin: '{}'", type);
-  return nullptr;
+  return inst->createDataType(recs.front());
 } // IOFakeDataType::createDataType
 
-std::shared_ptr<DataType>
-createDataType(IOConfig&)
-{
-  auto * r = Record::getCreatingRecord();
-
-  if (r == nullptr) {
-    fLogSevere("No creating record available, can't create fake data.");
-    return nullptr;
-  }
-
-  // The Record params look like: {"fake", "pluginName:pluginParams"}
-  auto params = r->getParams();
-
-  if (params.size() < 2) {
-    fLogSevere("Record missing parameters to determine fake generator plugin.");
-    return nullptr;
-  }
-
-  // Extract the plugin name before the colon
-  std::string genName = params[1];
-  size_t pos = genName.find(':');
-
-  if (pos != std::string::npos) {
-    genName = genName.substr(0, pos);
-  }
-
-  auto gen = Factory<IOFakeDataGenerator>::get(genName);
-
-  if (gen) {
-    return gen->createDataType(*r);
-  }
-
-  fLogSevere("IOFakeDataType could not find generator plugin: '{}'", genName);
-  return nullptr;
-} // createDataType
-
 bool
-IOFakeDataType::encodeDataType(std::shared_ptr<DataType>,
-  IOConfig                                               &
-)
+IOFakeDataType::encodeDataType(std::shared_ptr<DataType>, IOConfig&)
 {
   fLogSevere("Unable to write fake data directly.");
   return false;

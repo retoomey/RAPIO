@@ -23,7 +23,7 @@ std::shared_ptr<RecordQueue> rapio::Record::theRecordQueue;
 
 std::string Message::RECORD_TIMESTAMP = "%Y%m%d-%H%M%S.%/ms";
 
-Record * Record::myCreatingRecord = nullptr;
+thread_local Record * Record::myCreatingRecord = nullptr;
 
 std::string
 Record::getIDString() const

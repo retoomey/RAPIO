@@ -1,19 +1,19 @@
 #pragma once
 
-#include <rIndexType.h>
+#include <rEventTimer.h>
+#include <rIOFakeDataGenerator.h>
 #include <rIOIndex.h>
+#include <rIndexType.h>
 #include <rURL.h>
+
+#include <memory>
+#include <string>
 
 namespace rapio {
 /**
- * A index that generates fake records, usually with the
- * 'fake' builder type.  This can be used for testing
- * algorithms and artificial data generation for
- * specialized tests.
- * Our job is to make fake records that call the fake
- * builder, and pass archivie/realtime time along as well
- * as the params given to us.  The builder will use that
- * information to generate fake DataTypes.
+ * An index that generates fake records using an IOFakeDataGenerator instance
+ * and the 'fake' IODataType builder. Supports deterministic archive emission
+ * and EventTimer-driven realtime polling.
  *
  * @author Robert Toomey
  */
@@ -23,17 +23,16 @@ public:
   /** Default constant for a fake index */
   static const std::string FAKEINDEX;
 
-  FakeIndex(){ }
+  FakeIndex() = default;
 
   virtual
-  ~FakeIndex();
+  ~FakeIndex() override;
 
-  /** Get help for us */
+  /** Get help including registered fake data generators. */
   virtual std::string
   getHelpString(const std::string& fkey) override;
 
-  /** Can we handle this protocol/path from -i?  Update allowed.
-   * FIXME: Not sure 100% yet how to handle this with fake index */
+  /** Match fake:// URLs when protocol is omitted. */
   static bool
   canHandle(const URL& url, std::string& protocol, std::string& indexparams);
 
@@ -48,31 +47,62 @@ public:
   static void
   introduceSelf();
 
-  /** Params are passed to the builder to use to
-   * determine what test/datatype to build.
-   */
+  /** Params specify generator type and options (e.g. "radar/KTLX?vcp=212"). */
   FakeIndex(const std::string& params,
     const TimeDuration       & maximumHistory);
 
   // Index methods ------------------------------------------
-  /** Handle realtime vs. archive mode stuff */
+
+  /** Handle realtime vs. archive mode generation. */
   virtual bool
   initialRead(bool realtime, bool archive) override;
 
+  /** Stop realtime timer if active. */
+  virtual void
+  disconnect() override;
+
   // IOListener methods ---------------------------------------
+
+  /** Realtime timer callback: emit the next step. */
   virtual bool
   handlePoll() override;
 
-  /** Generate a fake record */
+  /** Generate and emit all records for a single time step. */
   virtual bool
   generateRecord(const Time& time);
 
+  /** Access the owned generator instance (may be null if spec was invalid). */
+  std::shared_ptr<IOFakeDataGenerator>
+  getGenerator() const
+  {
+    return myGenerator;
+  }
+
 private:
 
-  /** The params passed to us for sending to builder */
+  /** Emit all records produced by myGenerator at myStepIndex/time. */
+  bool
+  emitStep(const Time& time);
+
+  /** Raw generator specification passed via -i fake=<params>. */
   std::string myParams;
 
-  /** The last created time */
-  static Time myLastTime;
+  /** Stateful generator instance owned by this FakeIndex. */
+  std::shared_ptr<IOFakeDataGenerator> myGenerator;
+
+  /** Registry token ("@<id>") embedded in emitted Records. */
+  std::string myInstanceToken;
+
+  /** Current step counter passed to IOFakeDataGenerator::generateRecords(). */
+  size_t myStepIndex = 0;
+
+  /** Most recently emitted simulated/realtime timestamp. */
+  Time myCurrentTime;
+
+  /** Whether realtime polling is active. */
+  bool myRealtime = false;
+
+  /** Realtime poll timer (null in pure archive mode). */
+  std::shared_ptr<EventTimer> myTimer;
 };
-}
+} // namespace rapio

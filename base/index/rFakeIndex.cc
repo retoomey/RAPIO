@@ -1,19 +1,49 @@
 #include "rFakeIndex.h"
 
 #include "rError.h"
-#include "rRecordQueue.h"
-#include "rFactory.h"
-// #include "rIOFakeDataGenerator.h"
+#include "rEventLoop.h"
 #include "rIOFakeDataType.h"
+#include "rStrings.h"
 
-// Watchers usually watch and send heartbeat messages.
-// We have two choices.  Make a FakeWatcher to do all the
-// heartbeating, or just make a timer ourselves. Using
-// a watcher might be nice we could trigger testing say with
-// a web interface or something later.
-// #include "rFakeIndexWatcher.h"
+#include <algorithm>
+#include <mutex>
 
 using namespace rapio;
+
+namespace {
+class FakeIndexTimer : public EventTimer {
+public:
+  FakeIndexTimer(size_t delayMs, const std::string& name, FakeIndex * owner)
+    : EventTimer(delayMs, name), myOwner(owner)
+  { }
+
+  void
+  detach()
+  {
+    std::lock_guard<std::mutex> lock(myMutex);
+
+    myOwner = nullptr;
+  }
+
+  virtual void
+  action() override
+  {
+    FakeIndex * owner = nullptr;
+
+    {
+      std::lock_guard<std::mutex> lock(myMutex);
+      owner = myOwner;
+    }
+    if (owner != nullptr) {
+      owner->handlePoll();
+    }
+  }
+
+private:
+  std::mutex myMutex;
+  FakeIndex * myOwner;
+};
+} // namespace
 
 /** Default constant for a fake index */
 const std::string FakeIndex::FAKEINDEX = "fake";
@@ -30,64 +60,133 @@ FakeIndex::FakeIndex(const std::string & params,
   const TimeDuration                   & maximumHistory) :
   IndexType(maximumHistory),
   myParams(params)
-{ }
+{
+  myGenerator = IOFakeDataType::createGenerator(myParams);
+  if (myGenerator) {
+    myInstanceToken = IOFakeDataType::registerInstance(myGenerator);
+  }
+}
 
 FakeIndex::~FakeIndex()
-{ }
+{
+  disconnect();
+  if (!myInstanceToken.empty()) {
+    IOFakeDataType::unregisterInstance(myInstanceToken);
+    myInstanceToken.clear();
+  }
+}
+
+void
+FakeIndex::disconnect()
+{
+  if (myTimer) {
+    auto fakeTimer = std::dynamic_pointer_cast<FakeIndexTimer>(myTimer);
+    if (fakeTimer) {
+      fakeTimer->detach();
+    }
+    myTimer->stop();
+    myTimer.reset();
+  }
+  myRealtime = false;
+}
 
 std::string
 FakeIndex::getHelpString(const std::string& /*fkey*/)
 {
-  return "Fake data generator.  Can create artifcial data sets for testing purposes.";
+  return "Fake data generator index for testing and synthetic datasets.\n"
+         + IOFakeDataType::introduceHelp();
 }
 
 bool
-FakeIndex::canHandle(const URL&, std::string& /*protocol*/, std::string& /*indexparams*/)
+FakeIndex::canHandle(const URL&, std::string& protocol, std::string& indexparams)
 {
-  // I think we can't read .fake or something like that.  Files don't exist
-  //  if (protocol.empty() || (protocol == FAKEINDEX)) {
-  //    return true;
-  //  }
+  if (protocol.empty() && Strings::beginsWith(indexparams, "fake://")) {
+    protocol = FAKEINDEX;
+    return true;
+  }
   return false;
-} // FakeIndex::canHandle
+}
 
 bool
-FakeIndex::initialRead(bool /*realtime*/, bool archive)
+FakeIndex::initialRead(bool realtime, bool archive)
 {
-  if (archive) {
-    fLogInfo("Fake index archiving mode.  Generating.");
-    // FIXME: Could ask generator for suggested time gap?
-    // and maybe start time, etc.
-    Time startTime(2026, 2, 24, 21, 12, 31, 0.585);
+  if (!myGenerator) {
+    fLogSevere("FakeIndex cannot initialize: invalid generator spec '{}'", myParams);
+    return false;
+  }
 
-    size_t count = 140;
-    for (size_t i = 0; i < count; ++i) {
-      generateRecord(startTime);
-      startTime += TimeDuration::Seconds(21); // Average vcp 212 time
+  disconnect();
+  myRealtime  = realtime;
+  myStepIndex = 0;
+
+  if (archive) {
+    fLogInfo("FakeIndex archive mode generating from '{}'", myParams);
+    Time t = myGenerator->getStartTime();
+    const TimeDuration dt = myGenerator->getStepInterval();
+    while (myGenerator->hasMoreArchive(myStepIndex, t)) {
+      emitStep(t);
+      myCurrentTime = t;
+      ++myStepIndex;
+      t += dt;
     }
   }
+
+  if (realtime) {
+    if (!archive) {
+      const Time firstTime = myGenerator->hasExplicitStartTime() ?
+        myGenerator->getStartTime() :
+        Time::ClockTime();
+      emitStep(firstTime);
+      myCurrentTime = firstTime;
+      ++myStepIndex;
+    }
+
+    const size_t pollMs = std::max<size_t>(
+      10,
+      static_cast<size_t>(myGenerator->getPollInterval().milliseconds() + 0.5));
+    myTimer = std::make_shared<FakeIndexTimer>(pollMs, "FakeIndex:" + myParams, this);
+    EventLoop::addEventHandler(myTimer);
+  }
+
   return true;
-}
+} // FakeIndex::initialRead
 
 bool
 FakeIndex::handlePoll()
 {
-  // Real time poll.  We force clock time here
-  Time time = Time::ClockTime();
+  if (!myGenerator) {
+    return false;
+  }
+  const Time now = Time::ClockTime();
 
-  return (generateRecord(time));
+  emitStep(now);
+  myCurrentTime = now;
+  ++myStepIndex;
+  return true;
 }
 
 bool
 FakeIndex::generateRecord(const Time& time)
 {
-  // FakeIndex does very little now, passing the work to IOFakeDataType
-  Record rec = IOFakeDataType::generateRecord(myParams, time);
+  if (!myGenerator) {
+    return false;
+  }
+  const bool ok = emitStep(time);
 
-  if (rec.isData()) {
+  myCurrentTime = time;
+  ++myStepIndex;
+  return ok;
+}
+
+bool
+FakeIndex::emitStep(const Time& time)
+{
+  auto records = myGenerator->generateRecords(myStepIndex, time, myInstanceToken);
+
+  for (auto& rec : records) {
+    rec.setIndexNumber(getIndexLabel());
     emitRecord(rec);
   }
-
   return true;
 }
 
@@ -97,8 +196,5 @@ FakeIndex::createIndexType(
   const std::string  & indexparams,
   const TimeDuration & maximumHistory)
 {
-  std::shared_ptr<FakeIndex> result = std::make_shared<FakeIndex>(indexparams,
-      maximumHistory);
-
-  return (result);
+  return std::make_shared<FakeIndex>(indexparams, maximumHistory);
 }

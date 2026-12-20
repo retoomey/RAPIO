@@ -18,6 +18,7 @@ set(RAPIO_TESTS
   rTestBitset
   rTestColorMap
   rTestFactory
+  rTestFakeGenerator
   rTestGrid
   rTestHeartbeat
   rTestIndexHistory

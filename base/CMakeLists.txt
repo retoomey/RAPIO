@@ -74,6 +74,8 @@ rIJK.cc
 index/rIndexType.cc
 rIOConfig.cc
 rIODataType.cc
+generator/rIOFakeDataGenerator.cc
+generator/rGridGenerator.cc
 generator/rRadarGenerator.cc
 rIOFakeDataType.cc
 rIOFile.cc

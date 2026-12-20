@@ -249,7 +249,7 @@ public:
   virtual void
   printCatalog(std::ostream& os)
   {
-    (void)os;
+    (void) os;
     printCatalog();
   }
 

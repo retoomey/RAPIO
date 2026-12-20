@@ -377,7 +377,7 @@ private:
   std::string mySubType;
 
   /** Current record creating DataType, if any */
-  static Record * myCreatingRecord;
+  static thread_local Record * myCreatingRecord;
 
 public:
   /** Global filter used to trim records before queuing */

@@ -42,6 +42,13 @@ public:
     return URL(myParams);
   }
 
+  /** Return raw command line parameter string */
+  const std::string&
+  getParams() const
+  {
+    return myParams;
+  }
+
   void
   setParams(std::string_view p)
   {

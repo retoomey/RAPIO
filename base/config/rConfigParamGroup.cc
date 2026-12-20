@@ -31,19 +31,13 @@ ConfigParamGroupi::process1(std::string_view param)
     protocol    = StreamIndex::STREAMINDEX;
     indexparams = "feedme%-f%TEXT";
   } else {
-    // Split on = if able to get protocol, otherwise we'll try to guess
-    Strings::split(param, '=', &pieces);
-    const size_t aSize = pieces.size();
-    if (aSize == 1) {
+    // Split on first '=' to get protocol, allowing '=' in query parameters
+    if (!Strings::splitOnFirst(param, "=", pieces)) {
       protocol    = "";
-      indexparams = pieces[0];
-    } else if (aSize == 2) {
-      protocol    = pieces[0];
-      indexparams = pieces[1];
+      indexparams = std::string(param);
     } else {
-      throw StartupException(
-              fmt::format("Format of passed index '{}' is wrong, see help i", param)
-      );
+      protocol    = pieces[0];
+      indexparams = (pieces.size() > 1) ? pieces[1] : "";
     }
   }
 

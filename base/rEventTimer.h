@@ -98,9 +98,20 @@ public:
   virtual void
   start() override
   {
+    myStopped.store(false);
     if (myDelay > 0) {
       scheduleTick();
     }
+  }
+
+  /** Stop the periodic timer and cancel pending waits */
+  void
+  stop()
+  {
+    myStopped.store(true);
+    boost::system::error_code ec;
+
+    myTimer.cancel(ec);
   }
 
   /** Default action logs a warning if not overridden (matches your old code) */
@@ -116,11 +127,14 @@ private:
   void
   scheduleTick()
   {
+    if (myStopped.load()) {
+      return;
+    }
     myTimer.expires_after(std::chrono::milliseconds(myDelay));
 
     myTimer.async_wait([self =
       std::static_pointer_cast<EventTimer>(shared_from_this())](const boost::system::error_code& ec) {
-        if (!ec) {
+        if (!ec && !self->myStopped.load()) {
           // We use setReady() to actually run the action.
           // This consolidates execution logic.
           self->setReady();
@@ -133,6 +147,9 @@ private:
 
   /** Heartbeat in milliseconds */
   size_t myDelay;
+
+  /** Whether this timer has been stopped */
+  std::atomic<bool> myStopped{ false };
 
   /** Underlaying boost timer used */
   boost::asio::steady_timer myTimer;

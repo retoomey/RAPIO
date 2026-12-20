@@ -109,6 +109,7 @@ IOIndex::createIndex(
   WebIndex::canHandle(url, protocol, indexparams);
   FMLIndex::canHandle(url, protocol, indexparams);
   XMLIndex::canHandle(url, protocol, indexparams);
+  FakeIndex::canHandle(url, protocol, indexparams);
 
   // If STILL empty after indexes check/update protocol...
   if (protocol.empty()) {
