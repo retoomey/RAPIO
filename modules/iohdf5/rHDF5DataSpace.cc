@@ -24,6 +24,23 @@ HDF5DataSpaceBase::HDF5DataSpaceBase()
   : m_id(-1)
 { } // end of HDF5DataSpaceBase::HDF5DataSpaceBase()
 
+HDF5DataSpaceBase::HDF5DataSpaceBase(HDF5DataSpaceBase&& other) noexcept
+  : m_id(other.m_id)
+{
+  other.m_id = -1;
+}
+
+HDF5DataSpaceBase&
+HDF5DataSpaceBase::operator = (HDF5DataSpaceBase&& other) noexcept
+{
+  if (this != &other) {
+    close();
+    m_id       = other.m_id;
+    other.m_id = -1;
+  }
+  return *this;
+}
+
 // ----------------------------------------------------------------------------
 // Destructor for Base Class
 // ----------------------------------------------------------------------------
@@ -68,6 +85,9 @@ HDF5DataSpaceBase::getId() const
 bool
 HDF5DataSpaceBase::isSimple() const
 {
+  if (m_id < 0) {
+    return false;
+  }
   // -----------------------------------------------------------------------
   // Whether simple dataspace. Returns:
   //   > 0: success and is true
@@ -86,6 +106,9 @@ HDF5DataSpaceBase::isSimple() const
 size_t
 HDF5DataSpaceBase::getElementCount() const
 {
+  if (m_id < 0) {
+    throw std::runtime_error("Dataspace is closed in HDF5DataSpaceBase::getElementCount");
+  }
   // -----------------------------------------------------------------------
   // Number of elements in dataspace. Returns:
   //   > 0: success and is number of elements in dataspace
@@ -104,6 +127,9 @@ HDF5DataSpaceBase::getElementCount() const
 size_t
 HDF5DataSpaceBase::getRank() const
 {
+  if (m_id < 0) {
+    throw std::runtime_error("Dataspace is closed in HDF5DataSpaceBase::getRank");
+  }
   // -----------------------------------------------------------------------
   // Rank or number of dimensions in dataspace. Returns:
   //   > 0: success and is number of dimensions in dataspace
@@ -113,7 +139,7 @@ HDF5DataSpaceBase::getRank() const
   int rank = H5Sget_simple_extent_ndims(m_id);
 
   if (rank < 0) {
-    throw std::runtime_error("H5Sget_simple_exent_ndims failed in HDF5DataSpaceBase::getRank");
+    throw std::runtime_error("H5Sget_simple_extent_ndims failed in HDF5DataSpaceBase::getRank");
   }
   return static_cast<size_t>(rank);
 } // end of size_t HDF5DataSpaceBase::getRank() const
@@ -121,17 +147,28 @@ HDF5DataSpaceBase::getRank() const
 std::vector<hsize_t>
 HDF5DataSpaceBase::getDimensions(const size_t t_rank) const
 {
-  std::vector<hsize_t> dimensions(t_rank, 0);
-  // -----------------------------------------------------------------------
-  // Number of dimensions and maximum size of dataspace. Returns:
-  //   > 0: success and is status of call
-  //   = 0: success (confirmed by HDF)
-  //   < 0: failure
-  // -----------------------------------------------------------------------
-  int status = H5Sget_simple_extent_dims(m_id, &dimensions.front(), NULL);
+  const size_t actualRank = getRank();
 
-  if (status < 0) {
-    throw std::runtime_error("H5Sget_simple_exent_dims failed in HDF5DataSpaceBase::getDimensions");
+  if (t_rank < actualRank) {
+    throw std::runtime_error("Requested rank is smaller than dataspace rank in HDF5DataSpaceBase::getDimensions");
+  }
+  if (t_rank == 0) {
+    return std::vector<hsize_t>{ };
+  }
+  std::vector<hsize_t> dimensions(t_rank, 0);
+
+  if (actualRank > 0) {
+    // -----------------------------------------------------------------------
+    // Number of dimensions and maximum size of dataspace. Returns:
+    //   > 0: success and is status of call
+    //   = 0: success (confirmed by HDF)
+    //   < 0: failure
+    // -----------------------------------------------------------------------
+    int status = H5Sget_simple_extent_dims(m_id, dimensions.data(), NULL);
+
+    if (status < 0) {
+      throw std::runtime_error("H5Sget_simple_extent_dims failed in HDF5DataSpaceBase::getDimensions");
+    }
   }
 
   return dimensions;

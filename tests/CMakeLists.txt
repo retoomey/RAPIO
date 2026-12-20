@@ -81,3 +81,21 @@ if(Netcdf_FOUND AND TARGET rapionetcdf)
   addRAPIOTest(rTestBinaryTable COMMAND rTestBinaryTable --log_level=test_suite)
 endif()
 
+# HDF5 / ODIM_H5 unit tests (hdflib wrappers + ODIMDataHandler).
+find_package(HDF5 QUIET)
+if(HDF5_FOUND AND TARGET rapiohdf5)
+  add_executable(rTestHDF5 rTestHDF5.cc)
+  target_include_directories(rTestHDF5 PRIVATE
+    ${CMAKE_SOURCE_DIR}/modules/iohdf5
+    ${HDF5_INCLUDE_DIRS}
+  )
+  target_link_libraries(rTestHDF5 PRIVATE
+    Boost::unit_test_framework
+    rapio
+    rapiohdf5
+    ZLIB::ZLIB
+    ${HDF5_LIBRARIES}
+  )
+  addRAPIOTest(rTestHDF5 COMMAND rTestHDF5 --log_level=test_suite)
+endif()
+

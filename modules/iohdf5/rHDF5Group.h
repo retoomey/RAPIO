@@ -21,6 +21,7 @@
 #include <string>
 #include <stdexcept>
 #include <iostream>
+#include <vector>
 #include <rError.h>
 
 namespace hdflib
@@ -76,6 +77,14 @@ public:
     const std::string   & t_name,
     const hid_t         t_aplId = H5P_DEFAULT);
 
+  HDF5Group(const HDF5Group&) = delete;
+  HDF5Group&
+  operator = (const HDF5Group&) = delete;
+
+  HDF5Group(HDF5Group&& other) noexcept;
+  HDF5Group&
+  operator = (HDF5Group&& other) noexcept;
+
   /** Does a group exist AT THIS LEVEL with given name?
    * Note: Don't pass in '/' paths */
   static bool
@@ -89,27 +98,39 @@ public:
   HDF5Group
   getSubGroup(const std::string& name);
 
-  /** Get an attribute from the group */
+  /** List immediate child group names, optionally filtered by prefix */
+  std::vector<std::string>
+  getSubGroupNames(const std::string& prefix = "") const;
+
+  /** Get an attribute from the group. Returns true if attribute existed and was read. */
   template <typename T>
-  void
+  bool
   getAttribute(const std::string& name, T * t_value) const
   {
-    if (H5Aexists(m_id, name.c_str()) > 0) {
-      HDF5Attribute attribute(m_id, name);
-      attribute.getValue<T>(t_value); // Ensure this handles std::string correctly
-      return;
-    } else {
-      fLogInfo("Attribute '{}' doesn't exist, will use default value of {}", name, *t_value);
+    if ((m_id < 0) || (t_value == nullptr)) {
+      return false;
     }
-    // throw std::runtime_error("Attribute read "+name+" failed");
+    if (H5Aexists(m_id, name.c_str()) > 0) {
+      try {
+        HDF5Attribute attribute(m_id, name);
+        attribute.getValue<T>(t_value);
+        return true;
+      }catch (const std::exception& e) {
+        fLogSevere("Failure reading attribute '{}': {}", name, e.what());
+        return false;
+      }
+    }
+    fLogDebug("Attribute '{}' doesn't exist, will use default value of {}", name, *t_value);
+    return false;
   }
 
-  /** Overload the std::string getAttribute method */
-  void
+  /** Overload the std::string getAttribute method. Returns true if attribute existed and was read. */
+  bool
   getAttribute(const std::string& name, std::string& t_value) const;
 
-  /** Overload the size_t method since we use long with HDF5 to ensure size */
-  void
+  /** Overload the size_t method since we use long with HDF5 to ensure size.
+   * Returns true if attribute existed and was read. */
+  bool
   getAttribute(const std::string& name, size_t * t_value) const;
 
   // ------------------------------------------------------------------------

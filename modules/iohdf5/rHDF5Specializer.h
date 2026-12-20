@@ -15,7 +15,7 @@ public:
 
   /** Write DataType to HDF5 */
   virtual bool
-  writeHDF5(hid_t             /*hdf5id*/,
+  writeHDF5(hid_t /*hdf5id*/,
     std::shared_ptr<DataType>,
     IOConfig                  &){ return false; }
 

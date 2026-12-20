@@ -84,6 +84,14 @@ public:
   virtual
   ~HDF5DataSet();
 
+  HDF5DataSet(const HDF5DataSet&) = delete;
+  HDF5DataSet&
+  operator = (const HDF5DataSet&) = delete;
+
+  HDF5DataSet(HDF5DataSet&& other) noexcept;
+  HDF5DataSet&
+  operator = (HDF5DataSet&& other) noexcept;
+
   /**
    * @brief Open HDF5 dataset using HDF5 identifier and name of dataset.
    *
@@ -126,6 +134,16 @@ public:
   getId() const;
 
   /**
+   * @brief Get HDF5 datatype class of the opened dataset.
+   *
+   * No Exception thrown using this method.
+   *
+   * @return HDF5 datatype class, or H5T_NO_CLASS if closed or on failure.
+   *************************************************************************/
+  H5T_class_t
+  getClassType() const;
+
+  /**
    * @brief Get HDF5 dataset integer values from dataset array
    *
    * Reads dataset using HDF5 C-library H5Dread.
@@ -150,6 +168,12 @@ public:
     const hid_t             t_nativeDataType  = H5T_NATIVE_INT,
     const hid_t             t_nativeDataSpace = H5S_ALL,
     const hid_t             t_fileDataSpace   = H5S_ALL);
+
+  bool
+  getValues(std::vector<double>& t_values,
+    const hid_t                t_nativeDataType  = H5T_NATIVE_DOUBLE,
+    const hid_t                t_nativeDataSpace = H5S_ALL,
+    const hid_t                t_fileDataSpace   = H5S_ALL);
 
 private:
   /** the HDF5 dataset identifier */

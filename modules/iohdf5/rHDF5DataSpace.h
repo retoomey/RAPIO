@@ -78,6 +78,14 @@ public:
   virtual
   ~HDF5DataSpaceBase();
 
+  HDF5DataSpaceBase(const HDF5DataSpaceBase&) = delete;
+  HDF5DataSpaceBase&
+  operator = (const HDF5DataSpaceBase&) = delete;
+
+  HDF5DataSpaceBase(HDF5DataSpaceBase&& other) noexcept;
+  HDF5DataSpaceBase&
+  operator = (HDF5DataSpaceBase&& other) noexcept;
+
   /**
    * @brief Close opened dataspace and release resources.
    *

@@ -13,6 +13,7 @@
  *****************************************************************************/
 
 #include "rHDF5DataType.h"
+#include "rHDF5DataSpace.h"
 
 #include <hdf5.h>
 
@@ -155,6 +156,14 @@ public:
   virtual
   ~HDF5Attribute();
 
+  HDF5Attribute(const HDF5Attribute&) = delete;
+  HDF5Attribute&
+  operator = (const HDF5Attribute&) = delete;
+
+  HDF5Attribute(HDF5Attribute&& other) noexcept;
+  HDF5Attribute&
+  operator = (HDF5Attribute&& other) noexcept;
+
   // ------------------------------------------------------------------------
   // Public Methods
   // ------------------------------------------------------------------------
@@ -217,11 +226,28 @@ public:
   void
   getValue(T * t_value) const
   {
+    if (m_id < 0) {
+      throw std::runtime_error("Attribute is closed in HDF5Attribute::getValue");
+    }
+    if (t_value == nullptr) {
+      throw std::runtime_error("Null pointer in HDF5Attribute::getValue");
+    }
+
     HDF5AttrType attrType(m_id);
+
+    if (!attrType.isInteger() && !attrType.isFloat()) {
+      throw std::runtime_error("Invalid datatype class - expected numeric scalar type");
+    }
+
+    HDF5AttributeSpace attrSpace(m_id);
+
+    if (attrSpace.getElementCount() != 1) {
+      throw std::runtime_error("Attribute is not a single scalar element");
+    }
 
     // -------------------------------------------------------------------------
     // Read the attribute data value from the file into memory
-    // allowing HDF5 to perform conversion on the fly.
+    // allowing HDF5 to perform conversion on the fly into the caller's type T.
     // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5A.html#Annot-Read
     //
     // Returns:
@@ -229,7 +255,7 @@ public:
     // = 0: success (confirmed by HDF)
     // < 0: failure
     // -------------------------------------------------------------------------
-    const herr_t status = H5Aread(m_id, attrType.getNativeId(), t_value);
+    const herr_t status = H5Aread(m_id, getNativeH5Type<T>(), t_value);
 
     if (status < 0) {
       throw std::runtime_error("Failure reading Scalar Attribute");

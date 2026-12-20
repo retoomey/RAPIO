@@ -6,6 +6,16 @@
 #include "rHDF5DataSpace.h"
 #include "rRadialSet.h"
 #include "rStrings.h"
+#include <rConfigRadarInfo.h>
+
+#include <algorithm>
+#include <cctype>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <sstream>
+#include <utility>
+#include <vector>
 
 using namespace rapio;
 using namespace std;
@@ -13,48 +23,379 @@ using namespace hdflib;
 
 namespace // anonymous
 {
+std::string
+trimSpaces(const std::string& str)
+{
+  const size_t first = str.find_first_not_of(" \t\r\n");
+
+  if (first == std::string::npos) {
+    return "";
+  }
+  const size_t last = str.find_last_not_of(" \t\r\n");
+
+  return str.substr(first, last - first + 1);
+}
+
 // ----------------------------------------------------------------------------
 // Parse radar name from the /what/source attribute value.
 //
-// Currently only parses NOD Identifier type as detailed on page 11 of the
-// ODIM_H5 2.2 guide.
-// FIXME: Future iterations probably need to add logic to parse
-// WMO, RAD, PLC, ORG, CTY, and CMT Identifier types.
-//
-// @param[in] t_source   string containing value of /what/source attribute
-//                       described in table 1 page 10 of ODIM_H5 2.2 guide.
-//                       Example: NOD:casbe,PLC:Bethune SK
-// @returns std::string containing parsed radar name
+// Splits comma-separated KEY:VALUE pairs per ODIM_H5 table 1/table 3.
+// Prefers NOD identifier, with fallbacks to RAD, WMO, and PLC.
 // ----------------------------------------------------------------------------
 std::string
 parseRadarName(const std::string& t_source)
 {
-  std::string radarName("");
+  std::map<std::string, std::string> fields;
+  std::stringstream ss(t_source);
+  std::string token;
 
-  /// Node Source Type based on table 3 page 11 in ODIM_H5 2.2 guide)
-  std::string sourceType("NOD:");
-  const char sourceTypeDelim(',');
-
-  // Starting position for source type containing radar name
-  size_t currentPos = t_source.find(sourceType);
-
-  // Found the source key so let's get the value next.
-  if (currentPos != std::string::npos) {
-    std::size_t radarBegPos = currentPos + sourceType.size();
-    currentPos = t_source.find(sourceTypeDelim, radarBegPos);
-    radarName  = t_source.substr(radarBegPos, currentPos - radarBegPos);
-
-    // Strip spaces from radar name.
-    radarName.erase(0, radarName.find_first_not_of(' '));
-
-    // Strip trailing spaces from string
-    radarName.erase(radarName.find_last_not_of(' ') + 1);
-
-    // Upper-case the radar name (standard in MRMS)
-    Strings::toUpper(radarName);
+  while (std::getline(ss, token, ',')) {
+    const size_t colonPos = token.find(':');
+    if (colonPos == std::string::npos) {
+      continue;
+    }
+    std::string key = trimSpaces(token.substr(0, colonPos));
+    std::string val = trimSpaces(token.substr(colonPos + 1));
+    Strings::toUpper(key);
+    if (!key.empty() && !val.empty()) {
+      fields[key] = std::move(val);
+    }
   }
-  return radarName;
+
+  static const char * kPriorityKeys[] = { "NOD", "RAD", "WMO", "PLC" };
+
+  for (const char * key : kPriorityKeys) {
+    auto it = fields.find(key);
+    if (it != fields.end()) {
+      std::string radarName = it->second;
+      Strings::toUpper(radarName);
+      return radarName;
+    }
+  }
+
+  return "";
 } // end of std::string parseRadarName(const std::string& t_source)
+
+// ----------------------------------------------------------------------------
+// Derive the index of the earliest finite unix epoch in the vector.
+// ----------------------------------------------------------------------------
+bool
+tryIndexMinTime(const std::vector<double>& t_times, size_t& outIdx)
+{
+  bool found     = false;
+  double minTime = std::numeric_limits<double>::infinity();
+
+  for (size_t i = 0; i < t_times.size(); ++i) {
+    if (!std::isfinite(t_times[i])) {
+      continue;
+    }
+    if (!found || (t_times[i] < minTime)) {
+      minTime = t_times[i];
+      outIdx  = i;
+      found   = true;
+    }
+  }
+  return found;
+}
+
+// ----------------------------------------------------------------------------
+// Enumerate immediate child groups named <prefix><positive integer>, sorted
+// ascending by numeric suffix. Handles numbering gaps and indices >= 10.
+// ----------------------------------------------------------------------------
+std::vector<std::string>
+extractIndexedGroups(const HDF5Group& parent, const std::string& prefix)
+{
+  struct IndexedGroup {
+    size_t      index;
+    std::string name;
+  };
+
+  std::vector<IndexedGroup> found;
+  const std::vector<std::string> subGroups = parent.getSubGroupNames(prefix);
+
+  for (const auto& name : subGroups) {
+    if (name.size() <= prefix.size()) {
+      continue;
+    }
+    const std::string suffix = name.substr(prefix.size());
+    if (suffix[0] == '0') {
+      continue;
+    }
+    bool allDigits = true;
+    for (unsigned char c : suffix) {
+      if (!std::isdigit(c)) {
+        allDigits = false;
+        break;
+      }
+    }
+    if (!allDigits) {
+      continue;
+    }
+    try {
+      const size_t idx = std::stoull(suffix);
+      if (idx > 0) {
+        found.push_back({ idx, name });
+      }
+    }catch (const std::exception&) {
+      continue;
+    }
+  }
+
+  std::sort(found.begin(), found.end(),
+    [](const IndexedGroup& a, const IndexedGroup& b) {
+      return a.index < b.index;
+    });
+
+  std::vector<std::string> ordered;
+
+  ordered.reserve(found.size());
+  for (auto& g : found) {
+    ordered.push_back(std::move(g.name));
+  }
+  return ordered;
+} // extractIndexedGroups
+
+double
+normalizeAzimuthDeg(double deg)
+{
+  double a = std::fmod(deg, 360.0);
+
+  if (a < 0.0) {
+    a += 360.0;
+  }
+  if ((a >= 360.0) || (a == 0.0)) {
+    a = 0.0;
+  }
+  return a;
+}
+
+bool
+matchesSpecialValue(double val, double target, bool isFloatDataset)
+{
+  if (std::isnan(target)) {
+    return std::isnan(val);
+  }
+  if (std::isnan(val)) {
+    return false;
+  }
+  if (val == target) {
+    return true;
+  }
+  if (!isFloatDataset || (target == 0.0) || !std::isfinite(target)) {
+    return false;
+  }
+  return std::fabs(val - target) <= (1e-6 * std::fabs(target));
+}
+
+bool
+isValidBeamWidth(double bw)
+{
+  return std::isfinite(bw) && (bw > 0.0) && (bw <= 360.0);
+}
+
+bool
+isLeapYear(int year)
+{
+  return ((year % 4 == 0) && (year % 100 != 0)) || (year % 400 == 0);
+}
+
+int
+daysInMonth(int year, int month)
+{
+  static const int kDays[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+
+  if ((month < 1) || (month > 12)) {
+    return 0;
+  }
+  if ((month == 2) && isLeapYear(year)) {
+    return 29;
+  }
+  return kDays[month - 1];
+}
+
+bool
+tryReadBoolAttribute(hid_t groupId, const std::string& name, bool& outVal)
+{
+  if (!isHDF5AttrExists(groupId, name)) {
+    return false;
+  }
+  try {
+    HDF5Attribute attr(groupId, name);
+    HDF5AttrType attrType(attr.getId());
+    if (attrType.isString()) {
+      std::string strVal;
+      attr.getValue(strVal);
+      strVal = trimSpaces(strVal);
+      Strings::toLower(strVal);
+      if ((strVal == "true") || (strVal == "1")) {
+        outVal = true;
+        return true;
+      }
+      if ((strVal == "false") || (strVal == "0")) {
+        outVal = false;
+        return true;
+      }
+      fLogSevere("ODIM attribute '{}' has unrecognized boolean string '{}'", name, strVal);
+      return false;
+    }
+    if (attrType.isInteger()) {
+      long intVal = 0;
+      attr.getValue(&intVal);
+      outVal = (intVal != 0);
+      return true;
+    }
+    if (attrType.getClassType() == H5T_ENUM) {
+      HDF5AttributeSpace attrSpace(attr.getId());
+      if (attrSpace.getElementCount() != 1) {
+        fLogSevere("ODIM enum attribute '{}' is not scalar", name);
+        return false;
+      }
+      const size_t enumSize = attrType.getNativeSize();
+      std::vector<unsigned char> buf(enumSize, 0);
+      if (H5Aread(attr.getId(), attrType.getNativeId(), buf.data()) < 0) {
+        fLogSevere("H5Aread failed for ODIM enum attribute '{}'", name);
+        return false;
+      }
+      char nameBuf[64] = { };
+      if (H5Tenum_nameof(attrType.getNativeId(), buf.data(), nameBuf, sizeof(nameBuf)) >= 0) {
+        std::string enumName = trimSpaces(nameBuf);
+        Strings::toLower(enumName);
+        if ((enumName == "true") || (enumName == "1")) {
+          outVal = true;
+          return true;
+        }
+        if ((enumName == "false") || (enumName == "0")) {
+          outVal = false;
+          return true;
+        }
+      }
+      bool anyNonZero = false;
+      for (unsigned char b : buf) {
+        if (b != 0) {
+          anyNonZero = true;
+          break;
+        }
+      }
+      outVal = anyNonZero;
+      return true;
+    }
+    fLogSevere("ODIM attribute '{}' has unsupported datatype class {} for bool",
+      name, static_cast<int>(attrType.getClassType()));
+  }catch (const std::exception& e) {
+    fLogSevere("Failure reading ODIM '{}' attribute: {}", name, e.what());
+  }
+  return false;
+} // tryReadBoolAttribute
+
+bool
+tryParseCombinedODIMDateTime(const std::string& combinedRaw, Time& outTime)
+{
+  const std::string combined = trimSpaces(combinedRaw);
+  const size_t dotPos        = combined.find('.');
+  const std::string intPart  = (dotPos == std::string::npos) ? combined : combined.substr(0, dotPos);
+
+  if (intPart.size() != 14) {
+    return false;
+  }
+  for (unsigned char c : intPart) {
+    if (!std::isdigit(c)) {
+      return false;
+    }
+  }
+
+  const int year   = std::stoi(intPart.substr(0, 4));
+  const int month  = std::stoi(intPart.substr(4, 2));
+  const int day    = std::stoi(intPart.substr(6, 2));
+  const int hour   = std::stoi(intPart.substr(8, 2));
+  const int minute = std::stoi(intPart.substr(10, 2));
+  const int second = std::stoi(intPart.substr(12, 2));
+
+  const int maxDay = daysInMonth(year, month);
+
+  if ((month < 1) || (month > 12) || (day < 1) || (day > maxDay) ||
+    (hour < 0) || (hour > 23) || (minute < 0) || (minute > 59) ||
+    (second < 0) || (second > 60))
+  {
+    fLogSevere("Invalid ODIM calendar date/time '{}'", combined);
+    return false;
+  }
+
+  double fracSec = 0.0;
+
+  if (dotPos != std::string::npos) {
+    const std::string fracPart = combined.substr(dotPos + 1);
+    if (fracPart.empty()) {
+      return false;
+    }
+    for (unsigned char c : fracPart) {
+      if (!std::isdigit(c)) {
+        return false;
+      }
+    }
+    try {
+      fracSec = std::stod("0." + fracPart);
+    }catch (const std::exception&) {
+      return false;
+    }
+    if (!std::isfinite(fracSec) || (fracSec < 0.0) || (fracSec >= 1.0)) {
+      return false;
+    }
+  }
+
+  try {
+    Time parsed(intPart, "%Y%m%d%H%M%S");
+    if (second < 60) {
+      if ((parsed.getYear() != year) || (parsed.getMonth() != month) ||
+        (parsed.getDay() != day) || (parsed.getHour() != hour) ||
+        (parsed.getMinute() != minute) || (parsed.getSecond() != second))
+      {
+        fLogSevere("ODIM date/time '{}' rolled over during parsing", combined);
+        return false;
+      }
+    }
+    if (fracSec > 0.0) {
+      outTime = Time(parsed.getSecondsSinceEpoch(), fracSec);
+    } else {
+      outTime = parsed;
+    }
+    return true;
+  }catch (const std::exception& e) {
+    fLogSevere("Failed to parse ODIM date/time '{}': {}", combined, e.what());
+    return false;
+  }
+} // tryParseCombinedODIMDateTime
+
+bool
+tryParseODIMDateTime(const std::string& dateStr, const std::string& timeStr,
+  const std::string& fallbackDateTime, Time& outTime, bool logErrors = true)
+{
+  const std::string dateTrimmed = trimSpaces(dateStr);
+  const std::string timeTrimmed = trimSpaces(timeStr);
+
+  if (!dateTrimmed.empty() || !timeTrimmed.empty()) {
+    if ((dateTrimmed.size() == 8) && tryParseCombinedODIMDateTime(dateTrimmed + timeTrimmed, outTime)) {
+      return true;
+    }
+    if (logErrors) {
+      fLogSevere("Invalid ODIM date/time (date='{}', time='{}'); trying fallback '{}'",
+        dateTrimmed, timeTrimmed, fallbackDateTime);
+    }
+  }
+
+  return tryParseCombinedODIMDateTime(fallbackDateTime, outTime);
+}
+
+const std::set<std::string>&
+supportedODIMVersions()
+{
+  static const std::set<std::string> versions = {
+    "ODIM_H5/V2_2",
+    "ODIM_H5/V2_3",
+    "ODIM_H5/V2_4"
+  };
+
+  return versions;
+}
 } // namespace anonymous
 
 ODIMDataHandler::~ODIMDataHandler()
@@ -70,156 +411,354 @@ ODIMDataHandler::introduceSelf(IOHDF5 * owner)
 
 std::shared_ptr<DataType>
 ODIMDataHandler::readHDF5(hid_t hdf5id,
-  IOConfig                      &)
+  IOConfig                      & keys)
 {
-  // Options in RAPIO are passed by keys, allowing algs or binaries
-  // to override/add ability
-  // const hid_t hdf5id         = std::stoll(keys["HDF5_ID"]);
-
-  // FIXME: Hesitating to break into classes for the moment
-  // I'd like to implement the CVOL as well?  Might be useful
-  //
-  // Micheal had some basic classes ODIMRadar, Sweep, Moment.which may
-  // be cleaner.
-
   try{
-    double beamWidth(1.0); // Beamwidth should default to 1 degree if missing.
+    double beamWidth(0.0);
+    bool haveBeamWidth(false);
 
     // --------------------------------------------------------------------
-    // ODIM required data
-    // It expects the "/"
+    // ODIM required root group "/"
+    // --------------------------------------------------------------------
     HDF5Group root(hdf5id, "/"); // throws
-    std::string m_convention;
-    root.getAttribute("Conventions", m_convention);
-    fLogDebug("/ (Conventions): {}", m_convention); // to API?
+    std::string convention;
+    if (!root.getAttribute("Conventions", convention)) {
+      fLogSevere("ODIM_H5 file missing mandatory '/Conventions' attribute");
+    } else {
+      convention = trimSpaces(convention);
+      if (supportedODIMVersions().count(convention) == 0) {
+        fLogSevere("ODIM_H5 Information Model '{}' may not be supported; attempting read", convention);
+      } else {
+        fLogDebug("/ (Conventions): {}", convention);
+      }
+    }
 
     // Find out what we're working with
+    if (!root.hasSubGroup("what")) {
+      fLogSevere("ODIM_H5 file missing mandatory '/what' group");
+      return nullptr;
+    }
     auto what = root.getSubGroup("what");
     std::string odimObject;
     what.getAttribute("object", odimObject);
+    odimObject = trimSpaces(odimObject);
     fLogDebug("/what/object (ODIM File Object): {}", odimObject);
 
-    // Get source
+    // Root fallback date/time
+    std::string rootDate;
+    std::string rootTime;
+    what.getAttribute("date", rootDate);
+    what.getAttribute("time", rootTime);
+    const std::string rootDateTrimmed  = trimSpaces(rootDate);
+    const std::string rootTimeTrimmed  = trimSpaces(rootTime);
+    const std::string fallbackDateTime =
+      (rootDateTrimmed.size() == 8) ? (rootDateTrimmed + rootTimeTrimmed) : std::string();
+
+    // Get source radar name (preserve "Unknown" if missing or unparseable)
     std::string sourceName("Unknown");
-    what.getAttribute("source", sourceName);
-    sourceName = parseRadarName(sourceName);
+    std::string rawSource;
+    if (what.getAttribute("source", rawSource) && !rawSource.empty()) {
+      std::string parsed = parseRadarName(rawSource);
+      if (!parsed.empty()) {
+        sourceName = std::move(parsed);
+      } else {
+        fLogSevere("Could not parse radar name from /what/source: '{}'", rawSource);
+      }
+    }
 
-    // While the beamwidth attribute is optional - it is nice that Canada sends
-    // it on all radars. There are other radar systems that do not send the
-    // beamwidth and therefore need to account for those times with some method
-    // to hard-code the attribute.
-    auto how = root.getSubGroup("how"); // no id required, maybe cleaner
-    how.getAttribute("beamwidth", &beamWidth);
-    fLogDebug("/how/beamwidth (Beamwidth): {}", beamWidth);
+    // Optional IOConfig radar name override (applied before ConfigRadarInfo lookups)
+    std::string radarOverride = trimSpaces(keys.get("radar", ""));
+    if (!radarOverride.empty()) {
+      Strings::toUpper(radarOverride);
+      fLogInfo("Overriding ODIM radar name '{}' with IOConfig radar='{}'", sourceName, radarOverride);
+      sourceName = std::move(radarOverride);
+    }
 
-    // where
+    // Optional root-level /how group (defaults inherited by sweeps)
+    ODIMHowContext howDefaults;
+    if (root.hasSubGroup("how")) {
+      auto how     = root.getSubGroup("how");
+      const auto g = how.getId();
+      // ODIM_H5 v2.3+ uses 'beamwH'; fall back to deprecated v2.2 'beamwidth'
+      double candidateBw(0.0);
+      if (how.getAttribute("beamwH", &candidateBw) && isValidBeamWidth(candidateBw)) {
+        beamWidth     = candidateBw;
+        haveBeamWidth = true;
+      } else if (how.getAttribute("beamwidth", &candidateBw) && isValidBeamWidth(candidateBw)) {
+        beamWidth     = candidateBw;
+        haveBeamWidth = true;
+      }
+      fLogDebug("/how/beamwH|beamwidth (Beamwidth): {}", beamWidth);
+
+      double rootAstart = 0.0;
+      if (how.getAttribute("astart", &rootAstart)) {
+        if (std::isfinite(rootAstart)) {
+          howDefaults.azimuthStartOffset = rootAstart;
+        } else {
+          fLogSevere("ODIM root has non-finite '/how/astart'; resetting to 0.0");
+        }
+      }
+
+      double rootNi = 0.0;
+      if (how.getAttribute("NI", &rootNi)) {
+        if (std::isfinite(rootNi) && (rootNi >= 0.0) && std::isfinite(static_cast<float>(rootNi))) {
+          howDefaults.nyquistVelocity = rootNi;
+        } else {
+          fLogSevere("ODIM root has invalid '/how/NI' ({}); resetting to 0.0", rootNi);
+        }
+      }
+
+      how.getAttribute("radar_msg", howDefaults.radarMsg);
+      tryReadBoolAttribute(g, "malfunc", howDefaults.isMalfunction);
+    }
+
+    if (!haveBeamWidth) {
+      if ((sourceName != "Unknown") && ConfigRadarInfo::haveRadar(sourceName)) {
+        const double cfgBw = ConfigRadarInfo::getBeamwidth(sourceName);
+        if (isValidBeamWidth(cfgBw)) {
+          beamWidth     = cfgBw;
+          haveBeamWidth = true;
+          fLogInfo("Using beamwidth {} from radarinfo.xml for {}", beamWidth, sourceName);
+        }
+      }
+    }
+
+    // Optional IOConfig beamwidth override (prevents sweep-level overwrite too)
+    const std::string bwOverrideStr = trimSpaces(keys.get("beamwidth", ""));
+    if (!bwOverrideStr.empty()) {
+      bool parsedOk     = false;
+      double bwOverride = 0.0;
+      try {
+        size_t parsedLen = 0;
+        bwOverride = std::stod(bwOverrideStr, &parsedLen);
+        parsedOk   = (parsedLen == bwOverrideStr.size()) && isValidBeamWidth(bwOverride);
+      }catch (const std::exception&) {
+        parsedOk = false;
+      }
+
+      if (parsedOk) {
+        constexpr double kBeamLimit = 0.1;
+        if (haveBeamWidth && (std::fabs(bwOverride - beamWidth) > kBeamLimit)) {
+          fLogSevere("IOConfig beamwidth={} overriding native={} (difference={} exceeds +-{} deg tolerance)",
+            bwOverride, beamWidth, std::fabs(bwOverride - beamWidth), kBeamLimit);
+        } else {
+          fLogInfo("Overriding ODIM beamwidth with IOConfig beamwidth={}", bwOverride);
+        }
+        beamWidth     = bwOverride;
+        haveBeamWidth = true;
+        howDefaults.beamWidthOverridden = true;
+      } else {
+        fLogSevere("Ignoring invalid IOConfig beamwidth='{}' (expected finite degrees in (0, 360])",
+          bwOverrideStr);
+      }
+    }
+
+    if (!haveBeamWidth) {
+      beamWidth = 1.0; // Default to 1 degree if missing
+    }
+    howDefaults.beamWidth = beamWidth;
+
+    // Optional IOConfig sortSweeps toggle (default true)
+    bool sortSweeps     = true;
+    std::string sortStr = trimSpaces(keys.get("sortSweeps", ""));
+    if (!sortStr.empty()) {
+      Strings::toLower(sortStr);
+      if ((sortStr == "false") || (sortStr == "0")) {
+        sortSweeps = false;
+        fLogInfo("Disabling ODIM temporal sweep sorting via IOConfig sortSweeps='{}'", sortStr);
+      } else if ((sortStr == "true") || (sortStr == "1")) {
+        sortSweeps = true;
+      } else {
+        fLogSevere("Ignoring invalid IOConfig sortSweeps='{}' (expected true/false/1/0); keeping default true",
+          sortStr);
+      }
+    }
+
+    // Mandatory /where group
+    if (!root.hasSubGroup("where")) {
+      fLogSevere("ODIM_H5 file missing mandatory '/where' group");
+      return nullptr;
+    }
     LLH location;
     auto where = root.getSubGroup("where");
     double latitudeDegs(0.0);
-    where.getAttribute("lat", &latitudeDegs);
+    const bool hasLat = where.getAttribute("lat", &latitudeDegs);
     double longitudeDegs(0.0);
-    where.getAttribute("lon", &longitudeDegs);
+    const bool hasLon = where.getAttribute("lon", &longitudeDegs);
     double heightMeters(0.0);
-    where.getAttribute("height", &heightMeters);
-    location = LLH(latitudeDegs, longitudeDegs, heightMeters / 1000.0);
+    const bool hasHeight = where.getAttribute("height", &heightMeters);
+
+    const bool validFileLoc = hasLat && hasLon && hasHeight &&
+      std::isfinite(latitudeDegs) && std::isfinite(longitudeDegs) && std::isfinite(heightMeters) &&
+      (latitudeDegs >= -90.0) && (latitudeDegs <= 90.0) &&
+      (longitudeDegs >= -180.0) && (longitudeDegs <= 180.0);
+
+    bool haveLocation = false;
+    if (validFileLoc) {
+      location     = LLH(latitudeDegs, longitudeDegs, heightMeters / 1000.0);
+      haveLocation = true;
+    }
+
+    if ((sourceName != "Unknown") && ConfigRadarInfo::haveRadar(sourceName)) {
+      const LLH cfgLoc = ConfigRadarInfo::getLocation(sourceName);
+      location     = cfgLoc;
+      haveLocation = true;
+      fLogInfo("Using radar location from radarinfo.xml for {}: {}", sourceName, location);
+    }
+
+    if (!haveLocation) {
+      fLogSevere("ODIM_H5 file missing or invalid mandatory '/where' location (lat={}, lon={}, height={})",
+        latitudeDegs, longitudeDegs, heightMeters);
+      return nullptr;
+    }
 
     // --------------------------------------------------------------------
-    // Dispatcher.  FIXME: Add a factory maybe and deligation classes
-    //
-
-    /* Object types
-     * PVOL Polar volume
-     * CVOL Cartesian volume
-     * SCAN Polar scan
-     * RAY Single polar ray
-     * AZIM Azimuthal object
-     * ELEV Elevational object
-     * IMAGE 2-D cartesian image
-     * COMP Cartesian composite image(s)
-     * XSEC 2-D vertical cross section(s)
-     * VP 1-D vertical profile
-     * PIC Embedded graphical image
-     */
-
+    // Dispatcher
+    // --------------------------------------------------------------------
     Strings::toUpper(odimObject);
     if ((odimObject == "SCAN") || (odimObject == "PVOL")) {
-      return readODIM_SCANPVOL(hdf5id, beamWidth, location, sourceName);
+      return readODIM_SCANPVOL(hdf5id, howDefaults, location, sourceName, fallbackDateTime, sortSweeps);
     } else {
       fLogSevere("HDF5 ODIM is type '{}', which is unimplemented", odimObject);
     }
   }catch (const std::exception& e) {
-    fLogSevere("HDF5 file doesn't appear to be ODIM, can't read it.");
+    fLogSevere("Error reading ODIM HDF5 file: {}", e.what());
     return nullptr;
   }
 
   return nullptr;
-} // ODIMDataHandler::read
+} // ODIMDataHandler::readHDF5
 
 std::shared_ptr<DataType>
-ODIMDataHandler::readODIM_SCANPVOL(hid_t hdf5id, double beamWidth, LLH location,
-  const std::string& sourceName)
+ODIMDataHandler::readODIM_SCANPVOL(hid_t hdf5id, const ODIMHowContext& howDefaults, LLH location,
+  const std::string& sourceName, const std::string& fallbackDateTime, bool sortSweeps)
 {
-  // Debating.  Grib2 files are so big we 'pull' a field by name from it.
-  // it gets its own data type and an index ability. We could use this
-  // ability with ODIN volumes as well.  The advantage in that API is
-  // that large files only read the requested index DataType.
-  //
-  // This technique here 'auto reads all' basically, which may be bad
-  // for extremely large files.  We'll try because I think both have their
-  // place. So for ODIM PVOL files we will read everything for now.
-  // This will allow rcopy to turn one ODIM file into multiple outputs.
-  // Another addition with this technique would be to pass a key as a filter.
-  //
   auto m = MultiDataType::Create();
+  HDF5Group root(hdf5id, "/");
 
-  // Get each dataset in the hdf5.
-  size_t index = 1;
+  // Enumerate all dataset<N> groups regardless of numbering gaps
+  const std::vector<std::string> datasetNames = extractIndexedGroups(root, "dataset");
 
-  while (true) {
-    std::string datasetName = "dataset" + std::to_string(index++);
-    if (HDF5Group::hasGroup(hdf5id, datasetName)) {
-      HDF5Group dataset(hdf5id, datasetName);
-      readODIM_SCANPVOL_DATASET(m, dataset, beamWidth, location, sourceName);
-    } else {
-      break;
+  if (!sortSweeps) {
+    for (const auto& dsName : datasetNames) {
+      try {
+        HDF5Group dataset(hdf5id, dsName);
+        readODIM_SCANPVOL_DATASET(m, dataset, howDefaults, location, sourceName, fallbackDateTime);
+      }catch (const std::exception& e) {
+        fLogSevere("Skipping ODIM dataset '{}' due to error: {}", dsName, e.what());
+      }
+    }
+    return MultiDataType::Simplify(m);
+  }
+
+  // Collect sweep start times so sweeps can be processed in temporal order
+  struct SweepEntry {
+    std::string name;
+    Time        startTime;
+    bool        hasTime;
+  };
+
+  std::vector<SweepEntry> sweeps;
+
+  sweeps.reserve(datasetNames.size());
+
+  for (const auto& dsName : datasetNames) {
+    SweepEntry entry{ dsName, Time(), false };
+    try {
+      HDF5Group dataset(hdf5id, dsName);
+      if (dataset.hasSubGroup("what")) {
+        auto what = dataset.getSubGroup("what");
+        std::string startDate;
+        std::string startTime;
+        what.getAttribute("startdate", startDate);
+        what.getAttribute("starttime", startTime);
+        entry.hasTime = tryParseODIMDateTime(startDate, startTime, fallbackDateTime, entry.startTime, false);
+      }
+    }catch (const std::exception& e) {
+      fLogSevere("Error inspecting ODIM dataset '{}': {}", dsName, e.what());
+    }
+    sweeps.push_back(std::move(entry));
+  }
+
+  std::stable_sort(sweeps.begin(), sweeps.end(),
+    [](const SweepEntry& a, const SweepEntry& b) {
+    if (a.hasTime != b.hasTime) {
+      return a.hasTime; // Valid timestamps sort before missing ones
+    }
+    if (a.hasTime && b.hasTime) {
+      return a.startTime < b.startTime;
+    }
+    return false;
+  });
+
+  for (const auto& entry : sweeps) {
+    try {
+      HDF5Group dataset(hdf5id, entry.name);
+      readODIM_SCANPVOL_DATASET(m, dataset, howDefaults, location, sourceName, fallbackDateTime);
+    }catch (const std::exception& e) {
+      fLogSevere("Skipping ODIM dataset '{}' due to error: {}", entry.name, e.what());
     }
   }
 
   // Reduce to single DataType or keep complicated if needed
   return MultiDataType::Simplify(m);
-}
+} // ODIMDataHandler::readODIM_SCANPVOL
 
 bool
 ODIMDataHandler::readODIM_SCANPVOL_DATASET(std::shared_ptr<MultiDataType>& output,
-  HDF5Group& dataset, double beamWidth, LLH location, const std::string& sourceName)
+  HDF5Group& dataset, const ODIMHowContext& howDefaults, LLH location, const std::string& sourceName,
+  const std::string& fallbackDateTime)
 {
+  if (!dataset.hasSubGroup("what")) {
+    fLogSevere("ODIM dataset missing mandatory 'what' group");
+    return false;
+  }
   auto what = dataset.getSubGroup("what");
 
-  // -------------------------------------------------------
-  // FIXME: General time method?
-  //
-  // FIXME: Why startdate and not enddate?
-  std::string startDate("");
+  // Validate product type if present (only SCAN sweeps are supported)
+  std::string productName;
 
-  what.getAttribute("startdate", startDate);
-  std::string startTime("");
-
-  what.getAttribute("starttime", startTime);
-
-  startDate += startTime;
-  Time time;
-
-  try {
-    time = Time(startDate, "%Y%m%d%H%M%S");
-  }catch (const std::exception& e) {
-    fLogSevere("{}", e.what());
-    fLogSevere("Can't read date/time, using current time.");
-    time = Time::CurrentTime();
+  if (what.getAttribute("product", productName)) {
+    productName = trimSpaces(productName);
+    if (!productName.empty()) {
+      Strings::toUpper(productName);
+      if (productName != "SCAN") {
+        fLogSevere("ODIM dataset product '{}' is not supported (expected SCAN); skipping", productName);
+        return false;
+      }
+    }
   }
 
+  std::string startDate;
+  std::string startTime;
+
+  what.getAttribute("startdate", startDate);
+  what.getAttribute("starttime", startTime);
+
+  Time time;
+
+  if (!tryParseODIMDateTime(startDate, startTime, fallbackDateTime, time)) {
+    fLogSevere("Cannot determine valid ODIM dataset date/time; skipping dataset");
+    return false;
+  }
+
+  // Optional dataset-level moment defaults inherited by /dataset#/data#/what
+  ODIMMomentWhatDefaults whatDefaults;
+
+  what.getAttribute("quantity", whatDefaults.quantity);
+  whatDefaults.quantity = trimSpaces(whatDefaults.quantity);
+  what.getAttribute("gain", &whatDefaults.gain);
+  what.getAttribute("offset", &whatDefaults.offset);
+  whatDefaults.hasNoData   = what.getAttribute("nodata", &whatDefaults.nodata);
+  whatDefaults.hasUndetect = what.getAttribute("undetect", &whatDefaults.undetect);
+
   // --------------------------------------------------------------------
-  // DATASET#/WHERE: algate, elangle, nbins, nrays, rscale, rstart
-  //
+  // DATASET#/WHERE: a1gate, elangle, nbins, nrays, rscale, rstart
+  // --------------------------------------------------------------------
+  if (!dataset.hasSubGroup("where")) {
+    fLogSevere("ODIM dataset missing mandatory 'where' group");
+    return false;
+  }
   auto where = dataset.getSubGroup("where");
 
   size_t m_a1gate(0); /**< Index of 1st gate radiated */
@@ -228,8 +767,14 @@ ODIMDataHandler::readODIM_SCANPVOL_DATASET(std::shared_ptr<MultiDataType>& outpu
   fLogDebug("/dataset#/where/a1gate (Index to 1st radiated gate in sweep): {}", m_a1gate);
 
   double m_elevationDegs(0); /**< Elevation (degrees) of sweep */
+  const bool hasElangle = where.getAttribute("elangle", &m_elevationDegs);
 
-  where.getAttribute("elangle", &m_elevationDegs);
+  if (!hasElangle || !std::isfinite(m_elevationDegs) ||
+    (m_elevationDegs < -90.0) || (m_elevationDegs > 90.0))
+  {
+    fLogSevere("ODIM dataset missing or invalid mandatory '/where/elangle' ({})", m_elevationDegs);
+    return false;
+  }
   fLogDebug("/dataset#/where/elangle (Sweep Elevation): {}", m_elevationDegs);
 
   size_t m_binCount(0); /**< Count of bins (Gates) in sweep */
@@ -243,84 +788,127 @@ ODIMDataHandler::readODIM_SCANPVOL_DATASET(std::shared_ptr<MultiDataType>& outpu
   fLogDebug("/dataset#/where/nrays (Number of rays in sweep): {}", m_rayCount);
 
   double m_gateWidthMeters(0); /**< Range (width) between gates */
+  const bool hasRscale = where.getAttribute("rscale", &m_gateWidthMeters);
 
-  where.getAttribute("rscale", &m_gateWidthMeters);
+  if (!hasRscale || !std::isfinite(m_gateWidthMeters) || (m_gateWidthMeters <= 0.0) ||
+    !std::isfinite(static_cast<float>(m_gateWidthMeters)) ||
+    (static_cast<float>(m_gateWidthMeters) <= 0.0f))
+  {
+    fLogSevere("ODIM dataset missing or invalid mandatory '/where/rscale' ({})", m_gateWidthMeters);
+    return false;
+  }
   fLogDebug("/dataset#/where/rscale (Width of gate): {}", m_gateWidthMeters);
 
   double m_gate1RangeKMs(0); /**< Range to ray's 1st gate */
+  const bool hasRstart = where.getAttribute("rstart", &m_gate1RangeKMs);
 
-  where.getAttribute("rstart", &m_gate1RangeKMs);
+  if (hasRstart && (!std::isfinite(m_gate1RangeKMs) || (m_gate1RangeKMs < 0.0) ||
+    !std::isfinite(static_cast<float>(m_gate1RangeKMs * 1000.0))))
+  {
+    fLogSevere("ODIM dataset has invalid '/where/rstart' ({})", m_gate1RangeKMs);
+    return false;
+  }
   fLogDebug("/dataset#/where/rstart (Range to ray's 1st Gate): {}", m_gate1RangeKMs);
 
   // --------------------------------------------------------------------
-  // DATASET#/HOW
-  //
-  auto how = dataset.getSubGroup("how");
+  // DATASET#/HOW (optional; inherits from root /how)
+  // --------------------------------------------------------------------
+  double beamWidth = howDefaults.beamWidth;
+  std::vector<double> m_azimuthStartAngles;                     /**< Starting Azimuth angles in sweep */
+  std::vector<double> m_azimuthTimes;                           /**< Starting Azimuth times in sweep */
+  size_t m_scanIndex(0);                                        /**< Temporal sequence # of scan (1-based) */
+  size_t m_scanCount(0);                                        /**< Number of scans in volume */
+  double m_azimuthStartOffset = howDefaults.azimuthStartOffset; /**< Starting azimuth offset from 0 */
+  double m_nyquistVelocity    = howDefaults.nyquistVelocity;    /**< Nyquist Velocity for sweep */
+  std::string m_radarMsg      = howDefaults.radarMsg;           /**< Status Message for sweep */
+  bool m_isMalfunction        = howDefaults.isMalfunction;      /**< Radar malfunctioned indicator */
 
-  const auto g = how.getId();
+  if (dataset.hasSubGroup("how")) {
+    auto how     = dataset.getSubGroup("how");
+    const auto g = how.getId();
 
-  std::vector<double> m_azimuthStartAngles; /**< Starting Azimuth angles in sweep */
+    if (!howDefaults.beamWidthOverridden) {
+      double sweepBeamWidth(0.0);
+      if (how.getAttribute("beamwH", &sweepBeamWidth) && isValidBeamWidth(sweepBeamWidth)) {
+        beamWidth = sweepBeamWidth;
+      } else if (how.getAttribute("beamwidth", &sweepBeamWidth) && isValidBeamWidth(sweepBeamWidth)) {
+        beamWidth = sweepBeamWidth;
+      }
+    }
 
-  getAttributeValues(g, "startazA", m_azimuthStartAngles);
+    if (!getAttributeValues(g, "startazA", m_azimuthStartAngles)) {
+      m_azimuthStartAngles.clear();
+    }
 
-  std::vector<double> m_azimuthTimes; /**< Starting Azimuth times in sweep */
+    // ODIM_H5 v2.4 replaced 'startazT' with 'startT'
+    if (!getAttributeValues(g, "startT", m_azimuthTimes)) {
+      if (!getAttributeValues(g, "startazT", m_azimuthTimes)) {
+        m_azimuthTimes.clear();
+      }
+    }
 
-  getAttributeValues(g, "startazT", m_azimuthTimes);
-  // There 'is' a stopazA.  Maybe can use that for spacing calculation?
+    how.getAttribute("scan_index", &m_scanIndex);
+    fLogDebug("/dataset#/how/scan_index (Index of 1st Sweep in volume): {}", m_scanIndex);
 
-  size_t m_scanIndex(0); /**< Temporal sequence # of scan (1-based) */
+    how.getAttribute("scan_count", &m_scanCount);
+    fLogDebug("/dataset#/how/scan_count (Number of scans in volume): {}", m_scanCount);
 
-  how.getAttribute("scan_index", &m_scanIndex);
-  fLogDebug("/dataset#/how/scan_index (Index of 1st Sweep in volume): {}", m_scanIndex);
+    double sweepAstart = 0.0;
+    if (how.getAttribute("astart", &sweepAstart)) {
+      if (std::isfinite(sweepAstart)) {
+        m_azimuthStartOffset = sweepAstart;
+      } else {
+        fLogSevere("ODIM dataset has non-finite '/how/astart'; resetting to 0.0");
+        m_azimuthStartOffset = 0.0;
+      }
+    }
+    fLogDebug("/dataset#/how/astart (Azimuthal offset from 1st ray): {}", m_azimuthStartOffset);
 
-  size_t m_scanCount(0); /**< Number of scans  in volume */
+    double sweepNi = 0.0;
+    if (how.getAttribute("NI", &sweepNi)) {
+      if (std::isfinite(sweepNi) && (sweepNi >= 0.0) && std::isfinite(static_cast<float>(sweepNi))) {
+        m_nyquistVelocity = sweepNi;
+      } else {
+        fLogSevere("ODIM dataset has invalid '/how/NI' ({}); resetting to 0.0", sweepNi);
+        m_nyquistVelocity = 0.0;
+      }
+    }
+    fLogDebug("/dataset#/how/NI (Nyquist Velocity): {}", m_nyquistVelocity);
 
-  how.getAttribute("scan_count", &m_scanCount);
-  fLogDebug("/dataset#/how/scan_count (Number of scans in volume): {}", m_scanCount);
+    std::string sweepRadarMsg;
+    if (how.getAttribute("radar_msg", sweepRadarMsg)) {
+      m_radarMsg = std::move(sweepRadarMsg);
+    }
 
-  // Get Azimuthal starting offset in degrees from 0 of the first ray in sweep.
-  double m_azimuthStartOffset(0); /**< Starting azimuth offset from 0 */
-
-  how.getAttribute("astart", &m_azimuthStartOffset);
-  fLogDebug("/dataset#/how/astart (Azimuthal offset from 1st ray): {}", m_azimuthStartOffset);
-
-  double m_nyquistVelocity(0); /**< Nyquist Velocity for sweep */
-
-  how.getAttribute("NI", &m_nyquistVelocity);
-  fLogDebug("/dataset#/how/NI (Nyquist Velocity): {}", m_nyquistVelocity);
-
-  // Capture the radar status message.
-  std::string m_radarMsg(""); /**< Status Message for sweep */
-
-  how.getAttribute("radar_msg", m_radarMsg);
-
-  // Determine if radar is having issues.
-  bool m_isMalfunction(false); /**< Radar malfunctioned indicator */
-  std::string isMalfunction("False");
-
-  how.getAttribute("malfunc", isMalfunction);
-  m_isMalfunction = (isMalfunction == "True");
+    tryReadBoolAttribute(g, "malfunc", m_isMalfunction);
+  } else {
+    fLogDebug("ODIM dataset has no optional 'how' group");
+  }
 
   // --------------------------------------------------------------------
-  // The moments...
-  //
-  size_t index = 1;
+  // Moments (data1, data2, ... handling gaps and indices >= 10)
+  // --------------------------------------------------------------------
+  const std::vector<std::string> dataNames = extractIndexedGroups(dataset, "data");
+  bool anyLoaded = false;
 
-  while (true) {
-    std::string dataName = "data" + std::to_string(index++);
-    if (dataset.hasSubGroup(dataName)) {
+  for (const auto& dataName : dataNames) {
+    try {
       auto data = dataset.getSubGroup(dataName);
-      readODIM_MOMENT(output, data, beamWidth, location, time,
+      if (readODIM_MOMENT(output, data, beamWidth, location, time,
         sourceName,
         m_elevationDegs, m_gate1RangeKMs, m_gateWidthMeters,
-        m_rayCount, m_binCount, m_a1gate, m_azimuthStartAngles,
-        m_nyquistVelocity, m_radarMsg, m_isMalfunction);
-    } else {
-      break;
+        m_rayCount, m_binCount, m_a1gate, m_azimuthStartOffset,
+        m_azimuthStartAngles, m_azimuthTimes,
+        m_nyquistVelocity, m_radarMsg, m_isMalfunction, whatDefaults))
+      {
+        anyLoaded = true;
+      }
+    }catch (const std::exception& e) {
+      fLogSevere("Skipping ODIM moment '{}' due to error: {}", dataName, e.what());
     }
   }
-  return true;
-} // ODIMDataHandler::read
+  return anyLoaded;
+} // ODIMDataHandler::readODIM_SCANPVOL_DATASET
 
 bool
 ODIMDataHandler::readODIM_MOMENT(
@@ -330,208 +918,324 @@ ODIMDataHandler::readODIM_MOMENT(
   const std::string& sourceName,
   double m_elevationDegs,
   double m_gate1RangeKMs, double m_gateWidthMeters, size_t m_rayCount,
-  size_t m_binCount, size_t m_a1gate, std::vector<double>& m_azimuthStartAngles,
-  double m_nyquistVelocity, const std::string& radarMsg, bool isMalfunction)
+  size_t m_binCount, size_t m_a1gate, double m_azimuthStartOffset,
+  const std::vector<double>& m_azimuthStartAngles,
+  const std::vector<double>& m_azimuthTimes,
+  double m_nyquistVelocity, const std::string& radarMsg, bool isMalfunction,
+  const ODIMMomentWhatDefaults& whatDefaults)
 {
-  auto what = data.getSubGroup("what");
+  // Initialize moment metadata from dataset#/what defaults per ODIM_H5 inheritance
+  double m_gainCoeff(whatDefaults.gain);     /**< Coefficient a in y=ax+b conversion */
+  double m_nodataValue(whatDefaults.nodata); /**< Default value for no data in sweep */
+  bool hasNoData(whatDefaults.hasNoData);
+  double m_offsetCoeff(whatDefaults.offset);     /**< Coefficient b in y=ax+b conversion */
+  std::string m_name(whatDefaults.quantity);     /**< Moment name or Product name (quantity) */
+  double m_undetectValue(whatDefaults.undetect); /**< Default value for undetected values */
+  bool hasUndetect(whatDefaults.hasUndetect);
 
-  // Defaulting to 1 per ODIM_H5 guidelines page 21.
-  double m_gainCoeff(1.0); /**< Coefficient a in y=ax+b conversion */
+  if (data.hasSubGroup("what")) {
+    auto what = data.getSubGroup("what");
 
-  what.getAttribute("gain", &m_gainCoeff);
+    what.getAttribute("gain", &m_gainCoeff);
+
+    double localNoData(0.0);
+    if (what.getAttribute("nodata", &localNoData)) {
+      m_nodataValue = localNoData;
+      hasNoData     = true;
+    }
+
+    what.getAttribute("offset", &m_offsetCoeff);
+
+    std::string localName;
+    if (what.getAttribute("quantity", localName)) {
+      m_name = trimSpaces(localName);
+    }
+
+    double localUndetect(0.0);
+    if (what.getAttribute("undetect", &localUndetect)) {
+      m_undetectValue = localUndetect;
+      hasUndetect     = true;
+    }
+  } else if (m_name.empty()) {
+    fLogSevere("ODIM moment missing mandatory 'what' group and no inherited quantity");
+    return false;
+  }
+
   fLogDebug("ODIM_H5 gain coefficient 'a' in y=ax+b: {}", m_gainCoeff);
-
-  // ODIM_H5 'nodata' attribute is MRMS-equivalent of Constants::DataUnavailable
-  // Typical 'nodata' value found in ODIM_H5 file is 255 or 65535
-  double m_nodataValue(0.0); /**< Default value for no data in sweep */
-
-  what.getAttribute("nodata", &m_nodataValue);
-  fLogDebug("ODIM_H5 default value for 'nodata': {}", m_nodataValue);
-
-  // Defaulting to 0 per OIMD_H5 guidelines page 21.
-  double m_offsetCoeff(0.0); /**< Coefficient b in y=ax+b conversion */
-
-  what.getAttribute("offset", &m_offsetCoeff);
+  fLogDebug("ODIM_H5 'nodata' (present={}): {}", hasNoData, m_nodataValue);
   fLogDebug("ODIM_H5 offset coefficient 'b' in y=ax+b: {}", m_offsetCoeff);
 
-  std::string m_name(""); /**< Moment name or Product name (quantity)*/
+  if (!std::isfinite(m_gainCoeff) || !std::isfinite(m_offsetCoeff)) {
+    fLogSevere("ODIM moment has non-finite gain ({}) or offset ({}); skipping",
+      m_gainCoeff, m_offsetCoeff);
+    return false;
+  }
 
-  what.getAttribute("quantity", m_name);
+  if (m_name.empty()) {
+    fLogSevere("ODIM moment missing or empty mandatory 'quantity' attribute; skipping");
+    return false;
+  }
   fLogDebug("Moment name: {}", m_name);
-
-  // ODIM_H5 'undetect' attribute is MRMS-equivalent of Constants::MissingData
-  // Typical 'undetect' value found in ODIM_H5 file is 0
-  double m_undetectValue(0.0); /**< Default value for undetected values */
-
-  what.getAttribute("undetect", &m_undetectValue);
-  fLogDebug("DEBUG: ODIM_H5 default value for 'undetect': {}", m_undetectValue);
+  fLogDebug("ODIM_H5 'undetect' (present={}): {}", hasUndetect, m_undetectValue);
 
   // --------------------------------------------------------------------
-  // Now data1/data..
-  //
+  // Read data#/data dataset as double to preserve float and uint32 values
+  // --------------------------------------------------------------------
   HDF5DataSet hdf5Dataset(data.getId(), "data");
   HDF5DatasetSpace datasetSpace(hdf5Dataset.getId());
-  const size_t maxDimensionsAllowed(2); // RadialSets are 2D.  Can we have a 3D ODIM RadialSet?
+  const size_t maxDimensionsAllowed(2);
   const size_t rank = datasetSpace.getRank();
 
   if (rank != maxDimensionsAllowed) {
-    throw std::runtime_error("Unsupported dataspace (more than two-dimension)");
+    throw std::runtime_error("Unsupported dataspace (expected two dimensions)");
   }
   const std::vector<hsize_t> dimSizes = datasetSpace.getDimensions(rank);
+  const size_t dataRayCount     = static_cast<size_t>(dimSizes[0]);
+  const size_t dataBinCount     = static_cast<size_t>(dimSizes[1]);
+  const size_t dataElementCount = datasetSpace.getElementCount();
 
-  size_t m_dataRayCount;     /**< Count of Rays in sweep */
-  size_t m_dataBinCount;     /**< Count of gates (bins) in sweep */
-  size_t m_dataElementCount; /**< Count of raw values in sweep */
+  fLogDebug("Number of Rays: {}", dataRayCount);
+  fLogDebug("Number of Bins: {}", dataBinCount);
+  fLogDebug("Number of Elements: {}", dataElementCount);
 
-  m_dataRayCount = static_cast<size_t>(dimSizes[0]); // compare to m_rayCount, right?
-  fLogDebug("Number of Rays: {}", m_dataRayCount);
-
-  m_dataBinCount = static_cast<size_t>(dimSizes[1]);
-  fLogDebug("Number of Bins: {}", m_dataBinCount);
-
-  m_dataElementCount = datasetSpace.getElementCount();
-  fLogDebug("Number of Elements: {}", m_dataElementCount);
-
-  if (m_dataElementCount != (m_dataRayCount * m_dataBinCount)) {
+  if ((dataRayCount == 0) || (dataBinCount == 0)) {
+    throw std::runtime_error("Empty dataspace (zero rays or zero bins)");
+  }
+  if (dataRayCount > (std::numeric_limits<size_t>::max() / dataBinCount)) {
+    throw std::runtime_error("Dataspace dimensions overflow size_t");
+  }
+  if (dataElementCount != (dataRayCount * dataBinCount)) {
     throw std::runtime_error("Issue with dataspace (element count != dimensional space)");
   }
 
-  // Read the data values
-  std::vector<int> m_elements; /**< raw values in sweep */
+  if (((m_rayCount > 0) && (m_rayCount != dataRayCount)) ||
+    ((m_binCount > 0) && (m_binCount != dataBinCount)))
+  {
+    fLogSevere("ODIM '{}' dimension mismatch: /where=({},{}) vs data=({},{}); using dataset dimensions",
+      m_name, m_rayCount, m_binCount, dataRayCount, dataBinCount);
+  }
 
-  m_elements.resize(m_dataElementCount);
-  if (!hdf5Dataset.getValues(m_elements)) {
+  const H5T_class_t dsetClass = hdf5Dataset.getClassType();
+
+  if ((dsetClass != H5T_INTEGER) && (dsetClass != H5T_FLOAT)) {
+    throw std::runtime_error("Unsupported dataset datatype class (expected integer or float)");
+  }
+  const bool isFloatDataset = (dsetClass == H5T_FLOAT);
+
+  std::vector<double> elements(dataElementCount, 0.0);
+
+  if (!hdf5Dataset.getValues(elements)) {
     throw std::runtime_error("Issue getting dataset values for 'data'");
   }
-  // --------------------------------------------------------------------
 
+  // Derive 1st ray radiated from earliest finite azimuth timestamp when array
+  // size matches dataset ray count (per ODIM_H5 v2.4 / odimtonc commit 71162e8bc);
+  // otherwise fall back to a1gate.
+  size_t firstRayRadiated = m_a1gate;
 
-  auto n = RadialSet::Create(
-    m_name,                   // const std::string& TypeName,
-    "dbZ",                    // const std::string& Units,
-    location,                 // const LLH        & center,
-    time,                     // const Time       & datatime,
-    m_elevationDegs,          // const float      elevationDegrees,
-    m_gate1RangeKMs * 1000.0, // const float      firstGateDistanceMeters,
-    m_gateWidthMeters,        // const float      gateWidthMeters,
-    m_rayCount,               // const size_t     num_radials,
-    m_binCount);              // const size_t     num_gates);
-
-  // ODIM_H5 standards dictate the /where/a1gate attribute is the
-  // index (zero-based) of the first azimuth angle radiated in the scan.
-  //
-  // Canada appears to populate the /where/a1gate attribute as the
-  // number of rays offset
-  // offset of the number of rays in the scan versus the 1st ray radiated.
-  //
-  // Working example:
-  // Canada reported /where/a1gate  = 226
-  // Number of rays in scan         = 360 number of rays in the scan
-  // Actual 1st index radiated      = 134 (#rays - a1gate)
-  //
-  // Actual example from an ODIM_H5 file:
-  // Index[0]   = start time of 1569509765.0 epoch secs
-  // ...
-  // Index[133] = start time of 1569509769.0 epoch secs
-  // Index[134] = start time of 1569509758.0 epoch secs <<-- actual 1st index radiated
-  // ...
-  // Index[226] = start time of 1569509760.0 epoch secs <<-- a1gate index reported
-  // ...
-  // Index[359] = start time of 1569509765.0 epoch secs
-  //
-  // Therefore, in order to obtain the proper temporal starting location of the
-  // first ray radiated in the scan: ray count - a1gate.
-  // -------------------------------------------------------------------------
-  // Unused currently
-  // size_t m_firstRayRadiated; //<<< 1st Ray Radiated in Sweep
-  // m_firstRayRadiated = m_rayCount - m_a1gate;
-
-  // -------------------------------------------------------------------------
-  // First, do the 1D arrays in the RadialSet
-  //
-  auto& values = n->getFloat2DRef();
-  auto& bw     = n->getFloat1DRef(RadialSet::BeamWidth);
-  // auto& gw     = n->getFloat1DRef(RadialSet::GateWidth);
-
-  // We don't have special azimuth spacing by default, it's usually
-  // the beamwidth.  But we can make it.
-  auto& azsp = n->addFloat1DRef(RadialSet::AzimuthSpacing, "Degrees", { 0 });
-
-  // Due to memory caching might be better as separate loops
-  auto& az       = n->getFloat1DRef(RadialSet::Azimuth);
-  size_t ri      = m_a1gate;
-  size_t clipped = 0;
-  auto * sa      = &m_azimuthStartAngles[0]; // alias
-
-  for (size_t r = 0; r < m_rayCount; ++r) {
-    // Set Azimuth
-    az[r] = m_azimuthStartAngles[ri];
-
-    // Set Beamwidth
-    bw[r] = beamWidth;
-
-    // Set AzimuthSpacing
-    // Can't use az[r] since it's not fully set yet, need m_azimuthStartAngles
-    double spacing = (ri == m_rayCount - 1) ? (360.0 + sa[0]) - sa[ri] : sa[ri + 1] - sa[ri];
-    if (spacing < 0) { spacing = -spacing; }
-    if (spacing > 1.5) { spacing = 1.0; clipped++; } // Max of 1.5 degrees
-    azsp[r] = spacing;
-
-    // Rolling
-    if (++ri >= m_azimuthStartAngles.size()) {
-      ri = 0;
+  if (m_azimuthTimes.size() == dataRayCount) {
+    size_t minTimeIdx = 0;
+    if (tryIndexMinTime(m_azimuthTimes, minTimeIdx)) {
+      firstRayRadiated = minTimeIdx;
     }
   }
-  if (clipped > 0) {
-    fLogSevere("Dampened {} AzmuthSpacings values to 1 degree", clipped);
+  if (firstRayRadiated >= dataRayCount) {
+    fLogSevere("First ray index {} >= ray count {}; clamping to 0", firstRayRadiated, dataRayCount);
+    firstRayRadiated = 0;
+  }
+
+  // --------------------------------------------------------------------
+  // Build RadialSet using validated dataset dimensions
+  // --------------------------------------------------------------------
+  auto info = ConfigODIMProductInfo::getProductInfo(m_name);
+
+  auto n = RadialSet::Create(
+    info.getMRMSDataType(),
+    info.getUnits(),
+    location,
+    time,
+    static_cast<float>(m_elevationDegs),
+    static_cast<float>(m_gate1RangeKMs * 1000.0),
+    static_cast<float>(m_gateWidthMeters),
+    dataRayCount,
+    dataBinCount);
+
+  // -------------------------------------------------------------------------
+  // First, populate 1D arrays (Azimuth, BeamWidth, AzimuthalSpacing, RadialTime)
+  // -------------------------------------------------------------------------
+  auto& values = n->getFloat2DRef();
+  auto& bw     = n->getFloat1DRef(RadialSet::BeamWidth);
+  auto& azsp   = n->addFloat1DRef(RadialSet::AzimuthalSpacing, "Degrees", { 0 });
+  auto& az     = n->getFloat1DRef(RadialSet::Azimuth);
+
+  const double effBeamWidth = (beamWidth > 0.0) ?
+    beamWidth :
+    (360.0 / static_cast<double>(dataRayCount));
+  const double adjBeamWidth = effBeamWidth / (static_cast<double>(dataRayCount) / 360.0);
+  const double maxSpacing   = adjBeamWidth * 2.0;
+
+  size_t clipped = 0;
+
+  bool haveValidStartAz = (m_azimuthStartAngles.size() == dataRayCount);
+
+  if (haveValidStartAz) {
+    for (size_t i = 0; i < dataRayCount; ++i) {
+      if (!std::isfinite(m_azimuthStartAngles[i])) {
+        fLogSevere("ODIM '{}' has non-finite startazA at ray {}; synthesizing uniform azimuths",
+          m_name, i);
+        haveValidStartAz = false;
+        break;
+      }
+    }
+  } else {
+    fLogSevere("ODIM '{}' missing/mismatched startazA (got {} for {} rays); synthesizing uniform azimuths",
+      m_name, m_azimuthStartAngles.size(), dataRayCount);
+  }
+
+  if (haveValidStartAz) {
+    size_t cwVotes  = 0;
+    size_t ccwVotes = 0;
+
+    for (size_t i = 0; i < dataRayCount; ++i) {
+      const size_t nextI = (i + 1 < dataRayCount) ? (i + 1) : 0;
+      double diff        = std::fmod(m_azimuthStartAngles[nextI] - m_azimuthStartAngles[i], 360.0);
+      if (diff <= -180.0) {
+        diff += 360.0;
+      }
+      if (diff > 180.0) {
+        diff -= 360.0;
+      }
+      if ((diff > 0.0) && (diff < 180.0)) {
+        ++cwVotes;
+      } else if ((diff < 0.0) && (diff > -180.0)) {
+        ++ccwVotes;
+      }
+    }
+    const bool isCCW = (ccwVotes > cwVotes);
+
+    for (size_t r = 0; r < dataRayCount; ++r) {
+      const size_t ri     = (firstRayRadiated + r) % dataRayCount;
+      const size_t nextRi = (ri + 1 < dataRayCount) ? (ri + 1) : 0;
+
+      double spacing = 0.0;
+      if (dataRayCount == 1) {
+        spacing = std::min(effBeamWidth, 360.0);
+      } else {
+        const double rawDelta = isCCW ?
+          (m_azimuthStartAngles[ri] - m_azimuthStartAngles[nextRi]) :
+          (m_azimuthStartAngles[nextRi] - m_azimuthStartAngles[ri]);
+        spacing = std::fmod(rawDelta, 360.0);
+        if (spacing < 0.0) {
+          spacing += 360.0;
+        }
+        if (spacing > maxSpacing) {
+          spacing = maxSpacing;
+          clipped++;
+        }
+      }
+
+      const double azStartDeg = isCCW ?
+        (m_azimuthStartAngles[ri] - spacing) :
+        m_azimuthStartAngles[ri];
+      float azF = static_cast<float>(normalizeAzimuthDeg(azStartDeg));
+      if ((azF >= 360.0f) || (azF < 0.0f)) {
+        azF = 0.0f;
+      }
+      az[r]   = azF;
+      bw[r]   = static_cast<float>(effBeamWidth);
+      azsp[r] = static_cast<float>(spacing);
+    }
+    if (clipped > 0) {
+      fLogSevere("Dampened {} AzimuthalSpacing values to max {:.3f} degrees", clipped, maxSpacing);
+    }
+  } else {
+    const double step = 360.0 / static_cast<double>(dataRayCount);
+    for (size_t r = 0; r < dataRayCount; ++r) {
+      const size_t ri = (firstRayRadiated + r) % dataRayCount;
+      double angle    = normalizeAzimuthDeg(m_azimuthStartOffset + (static_cast<double>(ri) * step));
+      float azF       = static_cast<float>(angle);
+      if ((azF >= 360.0f) || (azF < 0.0f)) {
+        azF = 0.0f;
+      }
+      az[r]   = azF;
+      bw[r]   = static_cast<float>(effBeamWidth);
+      azsp[r] = static_cast<float>(step);
+    }
+  }
+
+  // Populate per-radial timestamp deltas (ms from sweep start time) if available and in range
+  if (m_azimuthTimes.size() == dataRayCount) {
+    const double sweepEpoch      = static_cast<double>(time.getSecondsSinceEpoch()) + time.getFractional();
+    constexpr double kMaxDeltaMs = 2147483647.0;
+    std::vector<int> radialMs(dataRayCount, 0);
+    bool allTimesValid = true;
+
+    for (size_t r = 0; r < dataRayCount; ++r) {
+      const size_t ri = (firstRayRadiated + r) % dataRayCount;
+      const double t  = m_azimuthTimes[ri];
+      if (!std::isfinite(t)) {
+        fLogSevere("ODIM '{}' has non-finite azimuth timestamp at ray {}; omitting RadialTime",
+          m_name, ri);
+        allTimesValid = false;
+        break;
+      }
+      const double deltaMs = (t - sweepEpoch) * 1000.0;
+      if (!std::isfinite(deltaMs) || (deltaMs < -kMaxDeltaMs) || (deltaMs > kMaxDeltaMs)) {
+        fLogSevere("ODIM '{}' azimuth timestamp delta ({} ms) out of int range at ray {}; omitting RadialTime",
+          m_name, deltaMs, ri);
+        allTimesValid = false;
+        break;
+      }
+      radialMs[r] = static_cast<int>(std::llround(deltaMs));
+    }
+
+    if (allTimesValid) {
+      n->addRadialTimeArray(0);
+      auto& rt        = n->getRadialTimeRef();
+      double prevTime = 0.0;
+      for (size_t r = 0; r < dataRayCount; ++r) {
+        const size_t ri = (firstRayRadiated + r) % dataRayCount;
+        const double t  = m_azimuthTimes[ri];
+        if ((r > 0) && (t < (prevTime - 120.0))) {
+          fLogSevere("ODIM '{}' radial time moved backwards by {:.1f} s at ray {}",
+            m_name, prevTime - t, ri);
+        }
+        prevTime = t;
+        rt[r]    = radialMs[r];
+      }
+    }
   }
 
   // -------------------------------------------------------------------------
-  // Second, do the 2D data array in the RadialSet, expanding values
-  //
-  // Since we're reading from data into RadialSet, we can just offset
-  // by the number of a1gates (with data wrapping)
-  size_t index = m_a1gate * m_binCount;
-  // Avoid std::fabs calls and precompute bounds
-  const float uLowerBound = m_nodataValue - 0.005f;
-  const float uUpperBound = m_nodataValue + 0.005f;
-  const float mLowerBound = m_undetectValue - 0.005f;
-  const float mUpperBound = m_undetectValue + 0.005f;
+  // Second, unpack the 2D data array in temporal ray order
+  // -------------------------------------------------------------------------
+  for (size_t r = 0; r < dataRayCount; ++r) {
+    const size_t ri      = (firstRayRadiated + r) % dataRayCount;
+    const size_t rowBase = ri * dataBinCount;
 
-  for (size_t r = 0; r < m_rayCount; ++r) {
-    for (size_t g = 0; g < m_binCount; ++g) {
-      const auto& vi = m_elements[index];
-      auto& vo       = values[r][g];
+    for (size_t g = 0; g < dataBinCount; ++g) {
+      const double vi = elements[rowBase + g];
+      auto& vo        = values[r][g];
 
-      // Unavailable, Missing, or unpacked value
-      if ((vi > uLowerBound) && (vi < uUpperBound)) {
+      if (hasNoData && matchesSpecialValue(vi, m_nodataValue, isFloatDataset)) {
         vo = Constants::DataUnavailable;
-      } else if ((vi > mLowerBound) && (vi < mUpperBound)) {
+      } else if (hasUndetect && matchesSpecialValue(vi, m_undetectValue, isFloatDataset)) {
         vo = Constants::MissingData;
       } else {
-        vo = (m_gainCoeff * (vi * 1.0)) + m_offsetCoeff;
-      }
-
-      if (++index >= m_elements.size()) { // Roll
-        index = 0;
+        const float unpacked = static_cast<float>((m_gainCoeff * vi) + m_offsetCoeff);
+        vo = std::isfinite(unpacked) ? unpacked : static_cast<float>(Constants::DataUnavailable);
       }
     }
   }
 
   // Attributes
-  // FIXME: setRadarName, right?
-  auto info = ConfigODIMProductInfo::getProductInfo(m_name);
-
   n->setRadarName(sourceName);
-  n->setTypeName(info.getMRMSDataType());
-  n->setUnits(info.getUnits());
   n->setDataAttributeValue("ColorMap", info.getColorMap());
-
   n->setDataAttributeValue("Nyquist_Vel", std::to_string(m_nyquistVelocity), "MetersPerSecond");
-  n->setDataAttributeValue("ODIM_H5_malfunc", std::to_string(isMalfunction), "dimensionless");
-  n->setDataAttributeValue("ODIM_H5_radar_msg", radarMsg, "dimensionless"); // Only if ! ""
-
-  // n->setVCP() Needed or not.  'Kinda wana leave out VCP since things are supposed to not use it.
+  n->setDataAttributeValue("ODIM_H5_malfunc", isMalfunction ? "true" : "false", "dimensionless");
+  if (!radarMsg.empty()) {
+    n->setDataAttributeValue("ODIM_H5_radar_msg", radarMsg, "dimensionless");
+  }
 
   output->addDataType(n);
   return true;
@@ -542,8 +1246,5 @@ ODIMDataHandler::writeHDF5(hid_t /*hdf5id*/,
   std::shared_ptr<DataType>,
   IOConfig                       &)
 {
-  // FIXME: Should be pretty easy to say write a single RadialSet as a SCAN,
-  // or other types.  Don't know if we have a use case currently though
-  // Might do it for fun.
   return false;
-} // ODIMDataHandler::write
+} // ODIMDataHandler::writeHDF5

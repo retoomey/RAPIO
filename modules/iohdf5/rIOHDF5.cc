@@ -3,7 +3,10 @@
 #include "rFactory.h"
 #include "rIOURL.h"
 
+#include <cstdint>
 #include <hdf5.h>
+#include <mutex>
+#include <vector>
 
 // Specializers.  Only one right now for ODIM data
 #include "rODIMDataHandler.h"
@@ -26,10 +29,11 @@ createRAPIOIO(void)
 std::string
 IOHDF5::getHelpString(const std::string&)
 {
-  std::string help;
-
-  help += "builder that uses the hdf5 C library to read DataGrids or MRMS RadialSets, etc.";
-  return help;
+  return "Reader for HDF5 files (currently ODIM_H5 PVOL/SCAN radar data).\n"
+         "Options:\n"
+         "  radar=<name>             Override parsed /what/source radar identifier (uppercased)\n"
+         "  beamwidth=<deg>          Override file/radarinfo beamwidth in degrees (0, 360]\n"
+         "  sortSweeps=<true|false>  Sort sweeps by start time (default: true)";
 }
 
 void
@@ -45,6 +49,34 @@ IOHDF5::~IOHDF5()
 
 // FIXME: implement into the rdump/text output
 namespace {
+std::recursive_mutex&
+hdf5LibraryMutex()
+{
+  static std::recursive_mutex s_hdf5Mutex;
+
+  return s_hdf5Mutex;
+}
+
+struct HDF5FileGuard {
+  hid_t id = -1;
+  ~HDF5FileGuard()
+  {
+    if (id >= 0) {
+      H5Fclose(id);
+    }
+  }
+};
+
+struct HDF5PListGuard {
+  hid_t id = -1;
+  ~HDF5PListGuard()
+  {
+    if (id >= 0) {
+      H5Pclose(id);
+    }
+  }
+};
+
 #if 0
 // Function to print attributes of a given object with safety checks
 void
@@ -183,6 +215,13 @@ list_objects(hid_t loc_id, const char * name, const H5O_info_t * info, void * op
 bool
 IOHDF5::isHdf5File(const std::string& t_filename)
 {
+  if (t_filename.empty()) {
+    fLogSevere("Not a HDF5 file: empty filename");
+    return false;
+  }
+
+  std::lock_guard<std::recursive_mutex> lock(hdf5LibraryMutex());
+
   // -----------------------------------------------------------------------
   // HDF5 C Interface to verify file is in HDF5 format.
   // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5F.html#File-IsHDF5
@@ -192,7 +231,11 @@ IOHDF5::isHdf5File(const std::string& t_filename)
   // = 0: success and is not an HDF5 file (confirmed by HDF)
   // < 0: failure or file does not exist
   // -----------------------------------------------------------------------
+  #if H5_VERSION_GE(1, 12, 0)
+  const htri_t status = H5Fis_accessible(t_filename.c_str(), H5P_DEFAULT);
+  #else
   const htri_t status = H5Fis_hdf5(t_filename.c_str());
+  #endif
 
   if (status == 0) {
     fLogSevere("Not a HDF5 file: {}", t_filename);
@@ -203,7 +246,7 @@ IOHDF5::isHdf5File(const std::string& t_filename)
   }
 
   return true;
-}
+} // IOHDF5::isHdf5File
 
 std::shared_ptr<DataType>
 IOHDF5::createDataType(IOConfig& config)
@@ -213,42 +256,70 @@ IOHDF5::createDataType(IOConfig& config)
   fLogInfo("HDF5 reader: {}", url.toString());
   std::shared_ptr<DataType> datatype = nullptr;
 
-  const std::string filename = url.toString();
-  hid_t hdfid = -1;
+  std::vector<char> buf;
+
+  if ((IOURL::read(url, buf) <= 0) || buf.empty()) {
+    fLogSevere("HDF5 reader failed to read data from {}", url.toString());
+    return nullptr;
+  }
 
   try {
-    if (isHdf5File(filename)) {
-      // Try to open the file for reading.
-      // FIXME: Could make generate HDF5 exception class
-      hdfid = H5Fopen(filename.c_str(), H5F_ACC_RDONLY, H5P_DEFAULT);
-      if (hdfid < 0) {
-        fLogSevere("Failed to HDF5 open file: {}", filename);
-      } else {
-        // FIXME: We could do a general HDF5 file DataType.  Might be nice at somo point.
-        // For the moment, focusing on Opera Data Information Model (ODIM)
-        std::string type = "ODIM";
-        std::shared_ptr<IOSpecializer> fmt       = IOHDF5::getIOSpecializer(type);
-        std::shared_ptr<HDF5Specializer> hdf5Fmt = // allowed on nullptr fmt
-          std::dynamic_pointer_cast<HDF5Specializer>(fmt);
+    std::lock_guard<std::recursive_mutex> lock(hdf5LibraryMutex());
+    HDF5FileGuard fileGuard;
+    HDF5PListGuard faplGuard;
 
-        if (hdf5Fmt != nullptr) {
-          datatype = hdf5Fmt->readHDF5(hdfid, config);
-          if (datatype) {
-            datatype->postRead(config);
-          }
-        }
+    faplGuard.id = H5Pcreate(H5P_FILE_ACCESS);
+    if (faplGuard.id < 0) {
+      fLogSevere("Failed to create HDF5 file access property list");
+      return nullptr;
+    }
+    if (H5Pset_fapl_core(faplGuard.id, 65536, 0) < 0) {
+      fLogSevere("Failed to configure HDF5 core memory driver");
+      return nullptr;
+    }
+    if (H5Pset_file_image(faplGuard.id, buf.data(), buf.size()) < 0) {
+      fLogSevere("Failed to set HDF5 in-memory file image ({} bytes)", buf.size());
+      return nullptr;
+    }
 
-        // Dump ability/test (debug for now)
-        // H5Ovisit3(hdfid, H5_INDEX_NAME, H5_ITER_NATIVE, list_objects, NULL, H5O_INFO_ALL);
+    static uint64_t s_memCounter = 0;
+    const std::string memName    = "rapio_hdf5_mem_" + std::to_string(++s_memCounter);
+
+    // Try to open the in-memory image for reading.
+    // FIXME: Could make generate HDF5 exception class
+    fileGuard.id = H5Fopen(memName.c_str(), H5F_ACC_RDONLY, faplGuard.id);
+    if (faplGuard.id >= 0) {
+      H5Pclose(faplGuard.id);
+      faplGuard.id = -1;
+    }
+
+    // Release raw buffer now that HDF5 holds its own copy of the image
+    buf.clear();
+    buf.shrink_to_fit();
+
+    if (fileGuard.id < 0) {
+      fLogSevere("Failed to HDF5 open image from: {}", url.toString());
+    } else {
+      // FIXME: We could do a general HDF5 file DataType.  Might be nice at somo point.
+      // For the moment, focusing on Opera Data Information Model (ODIM)
+      std::string type = "ODIM";
+      std::shared_ptr<IOSpecializer> fmt       = IOHDF5::getIOSpecializer(type);
+      std::shared_ptr<HDF5Specializer> hdf5Fmt = // allowed on nullptr fmt
+        std::dynamic_pointer_cast<HDF5Specializer>(fmt);
+
+      if (hdf5Fmt != nullptr) {
+        datatype = hdf5Fmt->readHDF5(fileGuard.id, config);
       }
+
+      // Dump ability/test (debug for now)
+      // H5Ovisit3(fileGuard.id, H5_INDEX_NAME, H5_ITER_NATIVE, list_objects, NULL, H5O_INFO_ALL);
     }
   }catch (const std::exception& e) {
     fLogSevere("Error creating hdf5 datatype {}", e.what());
   }
 
-  // Final close
-  if (hdfid >= 0) {
-    H5Fclose(hdfid);
+  if (datatype) {
+    datatype->postRead(config);
   }
 
   return (datatype);
@@ -268,10 +339,15 @@ IOHDF5::encodeDataType(std::shared_ptr<DataType>,
 // Determine if HDF5 object exists
 // ---------------------------------------------------------------------------
 bool
-isObjectExists(const hid_t t_id,
-  const std::string        & t_name,
-  const hid_t              t_aplId)
+IOHDF5::isObjectExists(const hid_t t_id,
+  const std::string                & t_name,
+  const hid_t                      t_aplId)
 {
+  if (t_id < 0) {
+    return false;
+  }
+  std::lock_guard<std::recursive_mutex> lock(hdf5LibraryMutex());
+
   // -----------------------------------------------------------------------
   // HDF5 Interface to determine if object exists. Returns:
   // > 0: success and object exists

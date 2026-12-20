@@ -51,7 +51,7 @@ Implemented by `NIDSRadialSet` (registered for `"RadialSet"`, `"PolarGrid"`, `"S
 - **Threshold & Value Conversion (`NIDSUtil`)**:
   - **Decoded Threshold Methods (`D1`–`D4`)**: Converts raw color codes to physical floating-point values using decoded thresholds (covering products such as `94`, `99`, `153`, `154`, `155`, `159`, `161`, `163`, `164`, `165`, `176`, `177`).
   - **Encoded Threshold Methods (`E1`–`E3`)**: Uses direct encoded thresholds for products `134`, `135`, and `176`.
-- **Output Geometry & Attributes**: Populates a `rapio::RadialSet` with `TypeName`, `Units`, `LLH` location, `Time` (volume start time), elevation angle (`dep[3] * 0.1`, `0.0°` for null-capable precipitation products, or unscaled for product `84`), VCP, `firstGateDistanceMeters`, uniform `GateWidth`, per-radial `Azimuth`, `BeamWidth` (`1.0°` with `AzimuthSpacing` for super-res products `153`–`155`), and padded `Constants::MissingData` gates.
+- **Output Geometry & Attributes**: Populates a `rapio::RadialSet` with `TypeName`, `Units`, `LLH` location, `Time` (volume start time), elevation angle (`dep[3] * 0.1`, `0.0°` for null-capable precipitation products, or unscaled for product `84`), VCP, `firstGateDistanceMeters`, uniform `GateWidth`, per-radial `Azimuth`, `BeamWidth` (`1.0°` with `AzimuthalSpacing` for super-res products `153`–`155`), and padded `Constants::MissingData` gates.
 
 ### 3. Storm & Algorithm Table Products (`DataTable`)
 `ionids` registers and decodes all seven tabular/symbology NIDS algorithm outputs into rectangular `rapio::DataTable` objects:

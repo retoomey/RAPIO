@@ -11,9 +11,11 @@
 
 // System Libraries
 #include <stdlib.h> // free
+#include <limits>
 #include <string>
 #include <iostream>
 #include <stdexcept>
+#include <utility>
 #include <vector>
 
 namespace hdflib
@@ -30,6 +32,9 @@ namespace hdflib
 bool
 isHDF5AttrExists(const hid_t t_id, const std::string& t_name)
 {
+  if (t_id < 0) {
+    return false;
+  }
   // -------------------------------------------------------------------------
   // Returns whether HDF5 Attribute exists based on attribute name passed.
   // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5A.html#Annot-Exists
@@ -56,7 +61,7 @@ getAttribute(const hid_t t_id, const std::string& t_name, T * t_value)
     HDF5Attribute attribute(t_id, t_name);
     attribute.getValue(t_value);
   }
-  catch (const std::runtime_error& re)
+  catch (const std::exception& re)
   {
     fLogSevere("WARN: Failure getting value for Scalar Attribute: {}. Error: {}", t_name, re.what());
     return false;
@@ -71,7 +76,15 @@ getAttribute(const hid_t t_id, const std::string& t_name, T * t_value)
 template bool
 getAttribute(const hid_t t_id, const std::string& t_name, double * t_value);
 template bool
+getAttribute(const hid_t t_id, const std::string& t_name, float * t_value);
+template bool
 getAttribute(const hid_t t_id, const std::string& t_name, long * t_value);
+template bool
+getAttribute(const hid_t t_id, const std::string& t_name, unsigned long * t_value);
+template bool
+getAttribute(const hid_t t_id, const std::string& t_name, int * t_value);
+template bool
+getAttribute(const hid_t t_id, const std::string& t_name, unsigned int * t_value);
 
 // ---------------------------------------------------------------------------
 // Convenience method to read an attribute of string-type by name.
@@ -87,7 +100,7 @@ getAttribute(const hid_t t_id, const std::string& t_name, std::string& t_value)
     HDF5Attribute attribute(t_id, t_name);
     attribute.getValue(t_value);
   }
-  catch (const std::runtime_error& re)
+  catch (const std::exception& re)
   {
     fLogSevere("WARN: Failure getting value for String Attribute: {}. Error: {}", t_name, re.what());
     return false;
@@ -104,6 +117,8 @@ getAttributeValues(const hid_t t_id,
   const std::string            & t_name,
   std::vector<double>          & t_values)
 {
+  t_values.clear();
+
   // Verify array attribute exists before open/read attempt
   if (!isHDF5AttrExists(t_id, t_name)) {
     return false;
@@ -113,8 +128,9 @@ getAttributeValues(const hid_t t_id,
     HDF5Attribute attribute(t_id, t_name);
     attribute.getValues(t_values);
   }
-  catch (const std::runtime_error& re)
+  catch (const std::exception& re)
   {
+    t_values.clear();
     fLogSevere("WARN: Failure getting values for Array Attribute: {}. Error: {}", t_name, re.what());
     return false;
   }
@@ -133,6 +149,24 @@ getAttributeValues(const hid_t t_id,
 HDF5Attribute::HDF5Attribute()
   : m_id(-1), m_name("")
 { } // end of HDF5Attribute::HDF5Attribute()
+
+HDF5Attribute::HDF5Attribute(HDF5Attribute&& other) noexcept
+  : m_id(other.m_id), m_name(std::move(other.m_name))
+{
+  other.m_id = -1;
+}
+
+HDF5Attribute&
+HDF5Attribute::operator = (HDF5Attribute&& other) noexcept
+{
+  if (this != &other) {
+    close();
+    m_id       = other.m_id;
+    m_name     = std::move(other.m_name);
+    other.m_id = -1;
+  }
+  return *this;
+}
 
 // ----------------------------------------------------------------------------
 // Constructor - automatically opens HDF5 attribute for use
@@ -163,6 +197,10 @@ HDF5Attribute::open(const hid_t t_id,
   const std::string             & t_name,
   const hid_t                   t_aplId)
 {
+  close();
+  if (t_id < 0) {
+    return false;
+  }
   m_name = t_name;
   // -----------------------------------------------------------------------
   // HDF5 C-lib function to open existing attribute by name
@@ -262,6 +300,9 @@ HDF5Attribute::getValue(T * t_value) const
 void
 HDF5Attribute::getValue(std::string& t_value) const
 {
+  if (m_id < 0) {
+    throw std::runtime_error("Attribute is closed in HDF5Attribute::getValue");
+  }
   // Verify file's datatype is HDF atomic string type. Enables HDF to safely
   // convert string-based data from file into string-compatible memory type.
   HDF5AttrType attrType(m_id);
@@ -290,7 +331,15 @@ HDF5Attribute::getValues(std::vector<T>& t_values) const
   // Ensure we are working with empty zero-sized vector before we begin
   std::vector<T>().swap(t_values);
 
+  if (m_id < 0) {
+    throw std::runtime_error("Attribute is closed in HDF5Attribute::getValues");
+  }
+
   HDF5AttrType attrType(m_id);
+
+  if (!attrType.isInteger() && !attrType.isFloat()) {
+    throw std::runtime_error("Invalid datatype class - expected numeric array type");
+  }
 
   HDF5AttributeSpace attrSpace(m_id);
 
@@ -299,29 +348,30 @@ HDF5Attribute::getValues(std::vector<T>& t_values) const
   const size_t rank = attrSpace.getRank();
 
   if (rank != maxDimensionsAllowed) {
-    throw std::runtime_error("Unsupported array type (more than one-dimension)");
+    throw std::runtime_error("Unsupported array rank (expected 1-dimensional attribute)");
   }
 
   // Size vector according to how many elements we expected to read.
   const size_t dataSize = attrSpace.getElementCount();
 
-  t_values.reserve(dataSize);
-  for (size_t idx = 0; idx < dataSize; ++idx) {
-    t_values.push_back(0);
+  t_values.assign(dataSize, T{ 0 });
+  if (dataSize == 0) {
+    return;
   }
 
   // -------------------------------------------------------------------------
   // HDF5 C Interface: Read attribute data value from the file into memory
-  // allowing HDF5 to perform conversion on the fly.
+  // allowing HDF5 to perform conversion on the fly into the caller's type T.
   // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5A.html#Annot-Read
   // Returns:
   // > 0: success
   // = 0: success (confirmed by HDF)
   // < 0: failure
   // -------------------------------------------------------------------------
-  const herr_t status = H5Aread(m_id, attrType.getNativeId(), &t_values.front());
+  const herr_t status = H5Aread(m_id, getNativeH5Type<T>(), t_values.data());
 
   if (status < 0) {
+    t_values.clear();
     throw std::runtime_error("H5Aread failure for Attribute of scalar-type");
   }
 
@@ -349,9 +399,32 @@ void
 HDF5Attribute::getVariableString(const HDF5AttrType& t_attrType,
   std::string                                      & t_value) const
 {
-  fLogDebug("DEBUG: Processing Variable-length String attribute");
+  fLogDebug("Processing Variable-length String attribute");
 
-  char * rawValues;
+  HDF5AttributeSpace attrSpace(m_id);
+
+  if (attrSpace.getElementCount() != 1) {
+    throw std::runtime_error("Variable-length string attribute is not a single element");
+  }
+
+  hid_t memType = H5Tcopy(H5T_C_S1);
+
+  if (memType < 0) {
+    throw std::runtime_error("H5Tcopy failed for variable-length string attribute");
+  }
+
+  if (H5Tset_size(memType, H5T_VARIABLE) < 0) {
+    H5Tclose(memType);
+    throw std::runtime_error("H5Tset_size failed for variable-length string attribute");
+  }
+
+  const H5T_cset_t cset = H5Tget_cset(t_attrType.getId());
+
+  if (cset != H5T_CSET_ERROR) {
+    H5Tset_cset(memType, cset);
+  }
+
+  char * rawValues = nullptr;
 
   // -------------------------------------------------------------------------
   // Read the attribute data value from the file into memory
@@ -362,16 +435,35 @@ HDF5Attribute::getVariableString(const HDF5AttrType& t_attrType,
   // = 0: success (confirmed by HDF)
   // < 0: failure
   // -------------------------------------------------------------------------
-  const herr_t status = H5Aread(m_id, t_attrType.getNativeId(), &rawValues);
+  const herr_t status = H5Aread(m_id, memType, &rawValues);
 
   if (status < 0) {
-    if (rawValues != NULL) { // Make sure actually have an address to free
-      free(rawValues);
-    }
+    H5Tclose(memType);
     throw std::runtime_error("H5Aread failure for variable-length string attribute");
   }
-  t_value = rawValues;
-  free(rawValues);
+
+  try {
+    if (rawValues != nullptr) {
+      t_value = rawValues;
+    } else {
+      t_value.clear();
+    }
+  }catch (...) {
+    #if H5_VERSION_GE(1, 12, 0)
+    H5Treclaim(memType, attrSpace.getId(), H5P_DEFAULT, &rawValues);
+    #else
+    H5Dvlen_reclaim(memType, attrSpace.getId(), H5P_DEFAULT, &rawValues);
+    #endif
+    H5Tclose(memType);
+    throw;
+  }
+
+  #if H5_VERSION_GE(1, 12, 0)
+  H5Treclaim(memType, attrSpace.getId(), H5P_DEFAULT, &rawValues);
+  #else
+  H5Dvlen_reclaim(memType, attrSpace.getId(), H5P_DEFAULT, &rawValues);
+  #endif
+  H5Tclose(memType);
 } // void HDF5Attribute::getVariableString(const HDF5AttrType& t_attrType,...
 
 // ----------------------------------------------------------------------------
@@ -379,9 +471,6 @@ HDF5Attribute::getVariableString(const HDF5AttrType& t_attrType,
 // @note fixed-length strings require the size of the data to be calculated
 // based on the number of elements in the file * the size each element will
 // take up in memory (plus 1 for the null byte).
-// FIXME: Started out trying to use vector<char> instead of char array
-// but could not get the null byte working. The returning string always had
-// an extra null byte or more.
 // ----------------------------------------------------------------------------
 void
 HDF5Attribute::getFixedString(const HDF5AttrType& t_attrType,
@@ -389,28 +478,41 @@ HDF5Attribute::getFixedString(const HDF5AttrType& t_attrType,
 {
   HDF5AttributeSpace attrSpace(m_id);
 
-  const size_t dataSize = t_attrType.getNativeSize() * attrSpace.getElementCount();
+  if (attrSpace.getElementCount() != 1) {
+    throw std::runtime_error("Fixed-length string attribute is not a single element");
+  }
 
-  if (dataSize > 0) {
-    char * rawValues = new char[dataSize + 1];
-    // -------------------------------------------------------------------------
-    // Read the attribute data value from the file into memory
-    // allowing HDF5 to perform conversion on the fly.
-    // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5A.html#Annot-Read
-    // Returns:
-    // > 0: success
-    // = 0: success (confirmed by HDF)
-    // < 0: failure
-    // -------------------------------------------------------------------------
-    const herr_t readStatus = H5Aread(m_id, t_attrType.getNativeId(), rawValues);
-    if (readStatus < 0) {
-      delete []rawValues;
-      throw std::runtime_error("H5Aread failure for fixed-length string attribute");
+  const size_t dataSize = t_attrType.getNativeSize();
+
+  if (dataSize == 0) {
+    t_value.clear();
+    return;
+  }
+  if (dataSize == std::numeric_limits<size_t>::max()) {
+    throw std::runtime_error("Fixed-length string attribute size overflow");
+  }
+
+  std::vector<char> rawValues(dataSize + 1, '\0');
+  // -------------------------------------------------------------------------
+  // Read the attribute data value from the file into memory
+  // allowing HDF5 to perform conversion on the fly.
+  // https://support.hdfgroup.org/HDF5/doc/RM/RM_H5A.html#Annot-Read
+  // Returns:
+  // > 0: success
+  // = 0: success (confirmed by HDF)
+  // < 0: failure
+  // -------------------------------------------------------------------------
+  const herr_t readStatus = H5Aread(m_id, t_attrType.getNativeId(), rawValues.data());
+
+  if (readStatus < 0) {
+    throw std::runtime_error("H5Aread failure for fixed-length string attribute");
+  }
+
+  t_value.assign(rawValues.data());
+  if (H5Tget_strpad(t_attrType.getId()) == H5T_STR_SPACEPAD) {
+    while (!t_value.empty() && t_value.back() == ' ') {
+      t_value.pop_back();
     }
-
-    rawValues[dataSize] = '\0';
-    t_value = rawValues;
-    delete []rawValues;
-  } // end of if (dataSize > 0)
-}   // end of void HDF5Attribute::getFixedString(const HDF5AttrType& t_attrType,...
+  }
+} // end of void HDF5Attribute::getFixedString(const HDF5AttrType& t_attrType,...
 } // namespace hdflib

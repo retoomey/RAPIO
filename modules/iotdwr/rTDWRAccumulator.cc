@@ -424,8 +424,8 @@ TDWRAccumulator::buildCompressedRadialSets()
     ArrayFloat1DPtr bwDegs  = rs->getFloat1DPtr(RadialSet::BeamWidth);
     ArrayFloat1DPtr gwArr   = rs->getFloat1DPtr(RadialSet::GateWidth);
 
-    rs->addFloat1D(RadialSet::AzimuthSpacing, "Degrees", { 0 });
-    ArrayFloat1DPtr azSpacing = rs->getFloat1DPtr(RadialSet::AzimuthSpacing);
+    rs->addFloat1D(RadialSet::AzimuthalSpacing, "Degrees", { 0 });
+    ArrayFloat1DPtr azSpacing = rs->getFloat1DPtr(RadialSet::AzimuthalSpacing);
 
     ArrayFloat1DPtr nyqArr = nullptr;
     if (!uniformNyquist) {
@@ -637,8 +637,8 @@ TDWRAccumulator::buildLowPRFRadialSets()
     ArrayFloat1DPtr bwDegs  = rs->getFloat1DPtr(RadialSet::BeamWidth);
     ArrayFloat1DPtr gwArr   = rs->getFloat1DPtr(RadialSet::GateWidth);
 
-    rs->addFloat1D(RadialSet::AzimuthSpacing, "Degrees", { 0 });
-    ArrayFloat1DPtr azSpacing = rs->getFloat1DPtr(RadialSet::AzimuthSpacing);
+    rs->addFloat1D(RadialSet::AzimuthalSpacing, "Degrees", { 0 });
+    ArrayFloat1DPtr azSpacing = rs->getFloat1DPtr(RadialSet::AzimuthalSpacing);
 
     ArrayFloat1DPtr nyqArr = nullptr;
     if (!uniformNyquist) {

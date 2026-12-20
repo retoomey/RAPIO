@@ -288,8 +288,8 @@ NIDSRadialSet::readNIDS(
   ArrayFloat1DPtr azSpacingDegs = nullptr;
 
   if (isSuperRes) {
-    rs.addFloat1D(RadialSet::AzimuthSpacing, "Degrees", { 0 });
-    azSpacingDegs = rs.getFloat1DPtr(RadialSet::AzimuthSpacing);
+    rs.addFloat1D(RadialSet::AzimuthalSpacing, "Degrees", { 0 });
+    azSpacingDegs = rs.getFloat1DPtr(RadialSet::AzimuthalSpacing);
   }
 
   for (size_t outRadial = 0; outRadial < out_num_radials; outRadial++) {

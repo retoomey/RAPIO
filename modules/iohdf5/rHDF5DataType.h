@@ -20,9 +20,30 @@
 #include <hdf5.h>
 
 // System Libraries
+#include <stdexcept>
+#include <type_traits>
 
 namespace hdflib
 {
+template <typename T>
+inline hid_t
+getNativeH5Type()
+{
+  if (std::is_same_v<T, double> ) { return H5T_NATIVE_DOUBLE; }
+  if (std::is_same_v<T, float> ) { return H5T_NATIVE_FLOAT; }
+  if (std::is_same_v<T, long> ) { return H5T_NATIVE_LONG; }
+  if (std::is_same_v<T, unsigned long> ) { return H5T_NATIVE_ULONG; }
+  if (std::is_same_v<T, long long> ) { return H5T_NATIVE_LLONG; }
+  if (std::is_same_v<T, unsigned long long> ) { return H5T_NATIVE_ULLONG; }
+  if (std::is_same_v<T, int> ) { return H5T_NATIVE_INT; }
+  if (std::is_same_v<T, unsigned int> ) { return H5T_NATIVE_UINT; }
+  if (std::is_same_v<T, short> ) { return H5T_NATIVE_SHORT; }
+  if (std::is_same_v<T, unsigned short> ) { return H5T_NATIVE_USHORT; }
+  if (std::is_same_v<T, signed char> ) { return H5T_NATIVE_SCHAR; }
+  if (std::is_same_v<T, unsigned char> ) { return H5T_NATIVE_UCHAR; }
+  throw std::runtime_error("Unsupported native HDF5 scalar type");
+} // getNativeH5Type
+
 // ****************************************************************************
 //
 // B A S E    D A T A T Y P E    C L A S S    D E C L A R A T I O N
@@ -78,6 +99,14 @@ public:
    *************************************************************************/
   virtual
   ~HDF5DataTypeBase();
+
+  HDF5DataTypeBase(const HDF5DataTypeBase&) = delete;
+  HDF5DataTypeBase&
+  operator = (const HDF5DataTypeBase&) = delete;
+
+  HDF5DataTypeBase(HDF5DataTypeBase&& other) noexcept;
+  HDF5DataTypeBase&
+  operator = (HDF5DataTypeBase&& other) noexcept;
 
   /**
    * @brief Open the file-based datatype and class type along with native datatype.

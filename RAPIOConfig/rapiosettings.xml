@@ -100,6 +100,7 @@ Information needed:
     <!-- Standard extension rules -->
     <rule pattern="*.nc" io="netcdf"/>
     <rule pattern="*.netcdf" io="netcdf"/>
+    <rule pattern="*.h5" io="hdf5"/>
     <rule pattern="*.hd5" io="hdf5"/>
     <rule pattern="*.hdf5" io="hdf5"/>
     <rule pattern="*.png" io="image"/>

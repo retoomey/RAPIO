@@ -21,7 +21,7 @@ namespace hdflib
 // Base Constructor for HDF5 Datatypes
 // ----------------------------------------------------------------------------
 HDF5DataTypeBase::HDF5DataTypeBase()
-  : m_id(-1), m_nativeId(-1)
+  : m_id(-1), m_nativeId(-1), m_classType(H5T_NO_CLASS)
 {
   // In your override of the constructor -- add following method calls:
   // try
@@ -34,6 +34,29 @@ HDF5DataTypeBase::HDF5DataTypeBase()
   //  throw;
   // }
 } // end of HDF5DataTypeBase::HDF5DataTypeBase()
+
+HDF5DataTypeBase::HDF5DataTypeBase(HDF5DataTypeBase&& other) noexcept
+  : m_id(other.m_id), m_nativeId(other.m_nativeId), m_classType(other.m_classType)
+{
+  other.m_id        = -1;
+  other.m_nativeId  = -1;
+  other.m_classType = H5T_NO_CLASS;
+}
+
+HDF5DataTypeBase&
+HDF5DataTypeBase::operator = (HDF5DataTypeBase&& other) noexcept
+{
+  if (this != &other) {
+    close();
+    m_id              = other.m_id;
+    m_nativeId        = other.m_nativeId;
+    m_classType       = other.m_classType;
+    other.m_id        = -1;
+    other.m_nativeId  = -1;
+    other.m_classType = H5T_NO_CLASS;
+  }
+  return *this;
+}
 
 // ----------------------------------------------------------------------------
 // Base Destructor for HDF5 Datatypes
@@ -50,9 +73,18 @@ HDF5DataTypeBase::~HDF5DataTypeBase()
 void
 HDF5DataTypeBase::open(const hid_t t_id)
 {
-  openDataType(t_id);
-  setClassType();
-  openNativeType();
+  close();
+  try {
+    openDataType(t_id);
+    if (m_id < 0) {
+      throw std::runtime_error("openDataType did not set a valid datatype id in HDF5DataTypeBase::open");
+    }
+    setClassType();
+    openNativeType();
+  }catch (...) {
+    close();
+    throw;
+  }
 }
 
 // ----------------------------------------------------------------------------
@@ -97,6 +129,7 @@ HDF5DataTypeBase::close()
     m_nativeId = -1;
   }
 
+  m_classType = H5T_NO_CLASS;
   return isClosed;
 } // end of const bool HDF5DataTypeBase::close()
 
@@ -152,6 +185,9 @@ HDF5DataTypeBase::isInteger() const
 bool
 HDF5DataTypeBase::isVariableString() const
 {
+  if (m_id < 0) {
+    return false;
+  }
   const htri_t isVariable = H5Tis_variable_str(m_id);
 
   if (isVariable <= 0) {
@@ -166,6 +202,9 @@ HDF5DataTypeBase::isVariableString() const
 size_t
 HDF5DataTypeBase::getSize() const
 {
+  if (m_id < 0) {
+    throw std::runtime_error("Datatype is closed in HDF5DataTypeBase::getSize");
+  }
   // -----------------------------------------------------------------------
   // Total size in bytes of a given data type in the file
   // Returns:
@@ -186,6 +225,9 @@ HDF5DataTypeBase::getSize() const
 size_t
 HDF5DataTypeBase::getNativeSize() const
 {
+  if (m_nativeId < 0) {
+    throw std::runtime_error("Native datatype is closed in HDF5DataTypeBase::getNativeSize");
+  }
   // -----------------------------------------------------------------------
   // Total size in bytes of a given data type in memory
   // Returns:
@@ -238,6 +280,10 @@ HDF5DataTypeBase::setId(const hid_t t_id)
 void
 HDF5DataTypeBase::setClassType()
 {
+  if (m_id < 0) {
+    m_classType = H5T_NO_CLASS;
+    return;
+  }
   // -----------------------------------------------------------------------
   // Data type class identifier such as H5T_DOUBLE
   //   > 0: success and contains datatype identifier
@@ -256,6 +302,9 @@ HDF5DataTypeBase::setClassType()
 void
 HDF5DataTypeBase::openNativeType()
 {
+  if (m_id < 0) {
+    throw std::runtime_error("Datatype is closed in HDF5DataTypeBase::openNativeType");
+  }
   // -----------------------------------------------------------------------
   // H5Tget_native_type: Copy of native (memory-based) datatype.
   // H5Tclose to prevent leaks. Returns:
@@ -305,7 +354,7 @@ HDF5AttrType::openDataType(const hid_t t_id)
   // -----------------------------------------------------------------------
   const hid_t dataTypeId = H5Aget_type(t_id);
 
-  if (dataTypeId <= 0) {
+  if (dataTypeId < 0) {
     throw std::runtime_error("H5Aget_type failure in HDF5AttrType::open");
   }
   setId(dataTypeId);
