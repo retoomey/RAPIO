@@ -1,0 +1,34 @@
+VarName	VarUnit	VarScale	VarMissing	VarNoCoverage	w2Name	w2Unit	w2Missing	w2NoCoverage	ConvertTo_MMflag(0/1)	MultiTiltFlag(0/1)
+
+# Standard NEXRAD Level-II and MRMS-HYDRO polar moments
+REFL	dBZ	10	-99	-999	Reflectivity	dBZ	-99900	-99903	0	1
+VEL	m/s	10	-99	-999	Velocity	MetersPerSecond	-99900	-99903	0	1
+SPW	m/s	10	-99	-999	SpectrumWidth	MetersPerSecond	-99900	-99903	0	1
+ZDR	dB	10	-99	-999	Zdr	dB	-99900	-99903	0	1
+ZDR	dB	10	-99	-999	DZD-0.13x1-162-256	dimensionless	-99900	-99903	0	1
+ZDR	dB	10	-99	-999	DZD-0.135x1-162-256	dimensionless	-99900	-99903	0	1
+KDP	dg/km	10	-99	-999	Kdp	degree/kilometers	-99900	-99903	0	1
+KDP	dg/km	10	-99	-999	KDP-0.135x1-162-256	degree/kilometers	-99900	-99903	0	1
+RHOHV	none	100	-99	-999	RhoHV	dimensionless	-99900	-99903	0	1
+RHOHV	none	100	-99	-999	RhoHV-0.135x1-162-256	dimensionless	-99900	-99903	0	1
+PHIDP	deg	10	-99	-999	PhiDP	Degrees	-99900	-99903	0	1
+MSIG	perce	1	-99	-999	MSIG	Dimensionless	-99900	-99903	0	1
+
+# Hybrid scan dBZ, rate, and accumulations
+DHR	dBZ	10	-99	-999	DHR-0.54x1-124-256	dBZ	-99900	-99903	0	0
+PRECIPRATE.DHR	mm/hr	10	0	-999	PrecipRateDHR	mm/hr	-99900	-99903	0	0
+
+# Hybrid Scan HCA
+HHCA	flag	1	-1	-999	HHC-0.13x1-124-256	inch	-99900	-99903	0	0
+HHCA	flag	1	-1	-999	HHC-0.135x1-124-256	inch	-99900	-99903	0	0
+
+# Precip rate
+PRECIPRATE.DPR	mm/hr	10	0	-999	DPR-0.13x1-124-65536	inch/hour	-99900	-99903	1	0
+PRECIPRATE.DPR	mm/hr	10	0	-999	DPR-0.135x1-124-65536	inch/hour	-99900	-99903	1	0
+
+# 1-hr Accumulations & Storm Total Accumulation
+1H.OHA	mm	10	0	-999	OHA-1.1x1-124-16	inch	-99900	-99903	1	0
+1H.DAA	mm	10	0	-999	DAA-0.13x1-124-256	inch	-99900	-99903	1	0
+1H.DAA	mm	10	0	-999	DAA-0.135x1-124-256	inch	-99900	-99903	1	0
+1H.OHP	mm	10	0	-999	OHP-1.1x1-124-16	inch	-99900	-99903	1	0
+STA	mm	10	0	-999	STA-1.1x1-124-16	inch	-99900	-99903	1	0
