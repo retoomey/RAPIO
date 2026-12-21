@@ -455,18 +455,20 @@ FileStreamBuffer::writeChar(char c)
 std::string
 FileStreamBuffer::readString(size_t length)
 {
-  if ((file == nullptr) || (length == 0)) {
+  if (length == 0) {
     return { };
   }
+  if (file == nullptr) {
+    throw std::runtime_error("FileStreamBuffer::readString: null FILE*");
+  }
   std::string name(length, '\0'); // Allocate exact size
-  size_t bytesRead = fread(&name[0], 1, length, file);
 
-  if (bytesRead == 0) {
-    return { }; // Return empty string on EOF or error
+  if (fread(&name[0], 1, length, file) != length) {
+    throw std::runtime_error("Failed to read string from file stream (EOF or I/O error)");
   }
 
   // Find first null terminator in read portion
-  auto pos = std::find(name.begin(), name.begin() + bytesRead, '\0');
+  auto pos = std::find(name.begin(), name.end(), '\0');
 
   // Trim string to before null terminator if found
   name.resize(std::distance(name.begin(), pos));
@@ -548,21 +550,18 @@ GzipFileStreamBuffer::writeChar(char c)
 std::string
 GzipFileStreamBuffer::readString(size_t length)
 {
-  if ((gzfile == nullptr) || (length == 0)) {
+  if (length == 0) {
     return { };
   }
   if (length > static_cast<size_t>(std::numeric_limits<int>::max())) {
     throw std::length_error("GzipFileStreamBuffer::readString length exceeds INT_MAX");
   }
   std::string name(length, '\0'); // Pre-allocate buffer
-  int bytesRead = gzread(gzfile, &name[0], static_cast<unsigned int>(length));
 
-  if (bytesRead <= 0) {
-    return { }; // Error or EOF
-  }
+  gzReadExact(gzfile, &name[0], length);
 
   // Trim at first null terminator
-  auto pos = std::find(name.begin(), name.begin() + bytesRead, '\0');
+  auto pos = std::find(name.begin(), name.end(), '\0');
 
   name.resize(std::distance(name.begin(), pos));
   return name;
@@ -862,10 +861,33 @@ StreamBuffer::readTime(int year)
   const int min   = readInt();
   const int sec   = readInt();
 
+  if ((year < 1900) || (year > 2261) ||
+    (month < 1) || (month > 12) ||
+    (hour < 0) || (hour > 23) ||
+    (min < 0) || (min > 59) ||
+    (sec < 0) || (sec > 60))
+  {
+    throw std::runtime_error(
+            "StreamBuffer::readTime: invalid timestamp "
+            + std::to_string(year) + "-" + std::to_string(month) + "-" + std::to_string(day)
+            + " " + std::to_string(hour) + ":" + std::to_string(min) + ":" + std::to_string(sec));
+  }
+
+  static constexpr int kDaysInMonth[12] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+  const bool isLeap = ((year % 4) == 0) && (((year % 100) != 0) || ((year % 400) == 0));
+  const int maxDay  = ((month == 2) && isLeap) ? 29 : kDaysInMonth[month - 1];
+
+  if ((day < 1) || (day > maxDay)) {
+    throw std::runtime_error(
+            "StreamBuffer::readTime: invalid timestamp "
+            + std::to_string(year) + "-" + std::to_string(month) + "-" + std::to_string(day)
+            + " " + std::to_string(hour) + ":" + std::to_string(min) + ":" + std::to_string(sec));
+  }
+
   Time dataTime(year, month, day, hour, min, sec, 0.0);
 
   return dataTime;
-}
+} // StreamBuffer::readTime
 
 void
 StreamBuffer::writeTime(const Time& t)

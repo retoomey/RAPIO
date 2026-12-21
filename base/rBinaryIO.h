@@ -3,6 +3,7 @@
 #include <rProcessTimer.h>
 #include <rError.h>
 #include <zlib.h>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 
@@ -51,13 +52,38 @@ public:
     return float(temp) / scale;
   }
 
+  /** Read a scaled integer in a double */
+  inline double
+  readScaledIntDouble(double scale)
+  {
+    int temp = readInt();
+
+    return static_cast<double>(temp) / scale;
+  }
+
   /** Write a scaled integer */
   inline void
-  writeScaledInt(float w, float scale)
+  writeScaledInt(double w, double scale)
   {
-    int temp = w * scale;
+    if (!std::isfinite(w) || !std::isfinite(scale)) {
+      throw std::out_of_range("StreamBuffer::writeScaledInt: non-finite input");
+    }
+    const double prod = w * scale;
 
-    writeInt(temp);
+    if (!std::isfinite(prod) ||
+      (prod < static_cast<double>(std::numeric_limits<int>::min())) ||
+      (prod > static_cast<double>(std::numeric_limits<int>::max())))
+    {
+      throw std::out_of_range("StreamBuffer::writeScaledInt: value out of int range");
+    }
+    const long rounded = std::lround(prod);
+
+    if ((rounded < static_cast<long>(std::numeric_limits<int>::min())) ||
+      (rounded > static_cast<long>(std::numeric_limits<int>::max())))
+    {
+      throw std::out_of_range("StreamBuffer::writeScaledInt: rounded value out of int range");
+    }
+    writeInt(static_cast<int>(rounded));
   }
 
   /** Read a time from stream */

@@ -43,7 +43,7 @@ if (Netcdf_FOUND)
               -n=disable 
               -r old                 # Force archive mode so FakeIndex dumps records immediately
               -maxcount=10           # Exit successfully after 10 files
-              -i fake=KTLX           # Trigger the FakeIndex protocol with KTLX as the radar
+              -i "fake=radar/KTLX?vcp=212&volumes=1&pattern=cell" # Trigger FakeIndex radar generator with a VCP 212 3D storm cell
               -I=* -o netcdf=/tmp/NETCDFTEST
       WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
     )

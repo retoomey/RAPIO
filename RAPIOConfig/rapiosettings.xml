@@ -94,7 +94,7 @@ Information needed:
     <!-- Specific multi-field filename patterns -->
     <rule name="MDM" pattern="*_V06_MDM" io="mdm" regex="^([A-Z0-9]{4})(\d{8})_(\d{6})" siteGroup="1" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
     <rule name="NEXRAD_V06" pattern="*_V06" io="ar2v" regex="^([A-Z0-9]{4})(\d{8})_(\d{6})" siteGroup="1" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
-    <rule name="HMRG" io="hmrg" regex="^([A-Za-z0-9_]+)\.(\d{8})\.(\d{6})$" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
+    <rule name="HMRG" io="hmrg" regex="^([A-Za-z0-9_+\-.]+)\.(\d{8})\.(\d{6})$" timeFormat="%Y%m%d%H%M%S" timeGroups="2,3"/>
     <rule name="RAP" pattern="rap_*_*" io="wgrib" regex="_(\d{8})_(\d{4})_" timeFormat="%Y%m%d%H%M" timeGroups="1,2"/>
 
     <!-- Standard extension rules -->
@@ -109,6 +109,7 @@ Information needed:
     <rule pattern="*.xml" io="xml"/>
     <rule pattern="*.json" io="yaml"/>
     <rule pattern="*.raw" io="raw"/>
+    <rule pattern="*.hmrg" io="hmrg"/>
     <rule pattern="*.shp" io="gdal"/>
     <rule pattern="*.txt" io="text"/>
     <rule pattern="*.csv" io="csv"/>

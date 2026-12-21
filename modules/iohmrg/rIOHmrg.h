@@ -41,6 +41,14 @@ public:
   virtual std::shared_ptr<DataType>
   createDataType(IOConfig& config) override;
 
+  /** Read HMRG binary (gzipped or raw) from an in-memory buffer */
+  virtual std::shared_ptr<DataType>
+  createDataTypeFromBuffer(std::vector<char>& buffer) override;
+
+  /** Read HMRG binary from an already-opened little-endian StreamBuffer */
+  std::shared_ptr<DataType>
+  createDataTypeFromStream(StreamBuffer& g, IOConfig& config, const std::string& sourceLabel);
+
   /** Convert scaled compressed int to float.  Grouping the uncompression logic here inline,
    * this 'should' optimize in compiler to inline. */
   static inline float
@@ -50,10 +58,10 @@ public:
     float out;
 
     ON_BIG_ENDIAN(OS::byteswap(v));
-    if (v == dataUnavailable) {
-      out = Constants::DataUnavailable;
-    } else if (v == dataMissing) {
+    if (v == dataMissing) {
       out = Constants::MissingData;
+    } else if (v == dataUnavailable) {
+      out = Constants::DataUnavailable;
     } else {
       out = static_cast<float>(v) / dataScale;
     }
@@ -78,9 +86,9 @@ public:
 
     // Some netcdf products aren't formatted 100% correctly, so the hmrg
     // sends in the special values
-    if (v == w2unavailable) {
+    if ((v == w2unavailable) || (v == Constants::DataUnavailable)) {
       out = clampShort(dataUnavailable);
-    } else if (v == w2missing) {
+    } else if ((v == w2missing) || (v == Constants::MissingData) || (v == Constants::RangeFolded)) {
       out = clampShort(dataMissing);
     } else if (!std::isfinite(v)) {
       out = clampShort(dataMissing);
@@ -100,7 +108,8 @@ public:
 
   /** Resolve the pre-scaled HMRG no-coverage integer sentinel for a product */
   static int
-  resolveScaledNoCoverage(const std::string& hmrgVarName, const std::string& hmrgUnits, int dataScale);
+  resolveScaledNoCoverage(const std::string& hmrgVarName, const std::string& hmrgUnits, int dataScale,
+    bool isPolar = false);
 
   /** What we consider a valid year in the MRMS binary file,
    * used for validation of datatype */
@@ -108,17 +117,20 @@ public:
   isMRMSValidYear(int year);
 
   /** Give back unique product info table entry based on fields */
-  static ProductInfo *
-  getProductInfo(const std::string& varName, const std::string& units);
+  static std::optional<ProductInfo>
+  getProductInfo(const std::string& varName, const std::string& units, bool isPolar = false);
 
   /** Give back product info table entry based on HMRG variable name */
-  static ProductInfo *
-  getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits = "");
+  static std::optional<ProductInfo>
+  getProductInfoByHmrgName(const std::string& hmrgVarName, const std::string& hmrgUnits = "",
+    bool isPolar = false);
 
   /** Give back W2 info based on passed in HMRG */
   static bool
   HmrgToW2Name(const std::string& varName,
-    std::string                 & outW2Name);
+    std::string                 & outW2Name,
+    const std::string           & varUnit = "",
+    bool                        isPolar = false);
 
   /** Convert keys string to StreamBuffer pointer in generic parameter passing */
   static StreamBuffer *
@@ -135,10 +147,19 @@ public:
     IOConfig                               & config
   ) override;
 
+  /** Encode this data type to an in-memory buffer (gzipped unless hmrg_uncompressed=true) */
+  virtual size_t
+  encodeDataTypeBuffer(std::shared_ptr<DataType> dt,
+    std::vector<char>                            & buffer,
+    IOConfig                                     & config) override;
+
   virtual
   ~IOHmrg();
 
   /** The database of product info for conversion stuff */
   static ProductInfoSet theProductInfos;
+
+  /** The database of polar product info (W2POLAR_TO_MRMS_PRODUCTS.dat) */
+  static ProductInfoSet thePolarProductInfos;
 };
 }

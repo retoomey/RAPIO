@@ -99,3 +99,18 @@ if(HDF5_FOUND AND TARGET rapiohdf5)
   addRAPIOTest(rTestHDF5 COMMAND rTestHDF5 --log_level=test_suite)
 endif()
 
+# HMRG / MRMS binary unit tests.
+if(TARGET rapiohmrg)
+  add_executable(rTestHmrg rTestHmrg.cc)
+  target_include_directories(rTestHmrg PRIVATE
+    ${CMAKE_SOURCE_DIR}/modules/iohmrg
+  )
+  target_link_libraries(rTestHmrg PRIVATE
+    Boost::unit_test_framework
+    rapio
+    rapiohmrg
+    ZLIB::ZLIB
+  )
+  addRAPIOTest(rTestHmrg COMMAND rTestHmrg --log_level=test_suite)
+endif()
+

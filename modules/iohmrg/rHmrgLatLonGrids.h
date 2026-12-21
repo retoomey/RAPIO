@@ -27,11 +27,11 @@ public:
 
   /** Do the heavy work of reading a LatLonGrid or LatLonHeightGrid */
   static std::shared_ptr<DataType>
-  readLatLonGrids(StreamBuffer& g, const int year);
+  readLatLonGrids(StreamBuffer& g, const int year, const IOConfig * config = nullptr);
 
   /** Do the heavy work of writing a LatLonGrid or LatLonHeightGrid */
   static bool
-  writeLatLonGrids(StreamBuffer& g, std::shared_ptr<LatLonArea> latlongrid);
+  writeLatLonGrids(StreamBuffer& g, std::shared_ptr<LatLonArea> latlongrid, const IOConfig * config = nullptr);
 
   /** Initial introduction of HmrgLatLonGrids specializer to IOHMRG */
   static void

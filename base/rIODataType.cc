@@ -61,7 +61,9 @@ IODataType::introduce(const std::string & name,
 std::shared_ptr<IOSpecializer>
 IODataType::getIOSpecializer(const std::string& name)
 {
-  return mySpecializers[name];
+  auto it = mySpecializers.find(name);
+
+  return (it != mySpecializers.end()) ? it->second : nullptr;
 }
 
 // -----------------------------------------------------------------------------------------

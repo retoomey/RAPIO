@@ -27,11 +27,11 @@ public:
 
   /** Do the heavy work of creating a RadialSet */
   static std::shared_ptr<DataType>
-  readRadialSet(StreamBuffer& g, const std::string& radarName);
+  readRadialSet(StreamBuffer& g, const std::string& radarName, const IOConfig * config = nullptr);
 
   /** Do the heavy work of writing a RadialSet as MRMS 2D */
   static bool
-  writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radialset);
+  writeRadialSet(StreamBuffer& g, std::shared_ptr<RadialSet> radialset, const IOConfig * config = nullptr);
 
   /** Initial introduction of HmrgRadialSet specializer to IOHMRG */
   static void
