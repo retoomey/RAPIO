@@ -201,7 +201,6 @@ protected:
   /** Row count of the generic table */
   size_t myRowSize;
 
-
   /** The last magic levels of a read block call.  Levels are from a string
    * in the file of the form W2-Level2-Level3, etc.  These represent the
    * subclass tree of the writing class, where each level is a 'block' of
@@ -214,6 +213,6 @@ protected:
   /** Our block level...which is level 1 and the first always.  Every subclass
    * should increase their count by 1 (depth of subclass tree.  Siblings have
    * same value) */
-  static const size_t BLOCK_LEVEL;
+  static constexpr size_t BLOCK_LEVEL = 1;
 };
 }

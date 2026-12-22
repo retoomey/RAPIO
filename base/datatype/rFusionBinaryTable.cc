@@ -11,7 +11,7 @@
 using namespace rapio;
 using namespace std;
 
-size_t FusionBinaryTable::BLOCK_LEVEL;
+constexpr size_t FusionBinaryTable::BLOCK_LEVEL;
 
 bool FusionBinaryTable::myStreamRead = false;
 
@@ -52,15 +52,30 @@ FusionBinaryTable::getBlockLevels(std::vector<std::string>& levels) const
   // Level stack
   BinaryTable::getBlockLevels(levels);
   levels.push_back("F");
-  FusionBinaryTable::BLOCK_LEVEL = levels.size();
 }
 
 bool
 FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
 {
+  auto clearVectors = [this]() {
+      myXs.clear();
+      myYs.clear();
+      myZs.clear();
+      myNums.clear();
+      myDems.clear();
+      myXMissings.clear();
+      myYMissings.clear();
+      myZMissings.clear();
+      myLMissings.clear();
+      myValueSize   = 0;
+      myMissingSize = 0;
+    };
+
   rewind();
+  clearVectors();
   myDataPosition = 0;
   myFilePath.clear();
+  myVersionID = 0;
 
   // Blocks have to be ordered by magic string
   // If superclass was able to read its block, then...
@@ -123,6 +138,8 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
       !BinaryIO::read_type<size_t>(myMissingSize, fp))
     {
       fLogSevere("FusionBinaryTable: truncated size header in {}", path);
+      myValueSize   = 0;
+      myMissingSize = 0;
       return false;
     }
 
@@ -177,16 +194,7 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
           !BinaryIO::read_type<float>(myDems[i], fp))
         {
           fLogSevere("FusionBinaryTable: short read on value row {} of {} in {}", i, myValueSize, path);
-          myXs.clear();
-          myYs.clear();
-          myZs.clear();
-          myNums.clear();
-          myDems.clear();
-          myXMissings.clear();
-          myYMissings.clear();
-          myZMissings.clear();
-          myLMissings.clear();
-          myValueSize = myMissingSize = 0;
+          clearVectors();
           return false;
         }
       }
@@ -197,33 +205,17 @@ FusionBinaryTable::readBlock(const std::string& path, FILE * fp)
           !BinaryIO::read_type<short>(myLMissings[i], fp))
         {
           fLogSevere("FusionBinaryTable: short read on missing row {} of {} in {}", i, myMissingSize, path);
-          myXs.clear();
-          myYs.clear();
-          myZs.clear();
-          myNums.clear();
-          myDems.clear();
-          myXMissings.clear();
-          myYMissings.clear();
-          myZMissings.clear();
-          myLMissings.clear();
-          myValueSize = myMissingSize = 0;
+          clearVectors();
           return false;
         }
       }
     } else {
-      myXs.clear();
-      myYs.clear();
-      myZs.clear();
-      myNums.clear();
-      myDems.clear();
-      myXMissings.clear();
-      myYMissings.clear();
-      myZMissings.clear();
-      myLMissings.clear();
-
       myDataPosition = ftell(fp);
-      if (myDataPosition < 1) {
-        fLogSevere("FusionBinaryTable: invalid stream data offset {} in {}", myDataPosition, path);
+      if ((myDataPosition < 1) || path.empty()) {
+        fLogSevere("FusionBinaryTable: invalid stream data offset {} or empty path '{}'", myDataPosition, path);
+        myDataPosition = 0;
+        myValueSize    = 0;
+        myMissingSize  = 0;
         return false;
       }
       myFilePath = path;
@@ -246,10 +238,7 @@ FusionBinaryTable::get(float& n, float& d, short& x, short& y, short& z)
     if (myValueAt < availValues) {
       x = myXs[myValueAt];
       y = myYs[myValueAt];
-      z = static_cast<short>(static_cast<unsigned char>(myZs[myValueAt]));
-      if (myZs[myValueAt] < 0) {
-        z = static_cast<short>(myZs[myValueAt]); // preserve signed char behavior
-      }
+      z = static_cast<short>(myZs[myValueAt]);
       n = myNums[myValueAt];
       d = myDems[myValueAt];
       myValueAt++;
@@ -436,87 +425,6 @@ FusionBinaryTable::writeBlock(FILE * fp)
   return false;
 } // FusionBinaryTable::writeBlock
 
-#if 0
-bool
-FusionBinaryTable::dumpToText(std::ostream& o)
-{
-  const std::string i = "\t";
-
-  o << "RAPIO FusionBinaryTable (Used by Fusion)\n";
-
-  auto& t = *this;
-
-  // ---------------------------------------------------------
-  //  RObsBinaryTable stuff...
-  std::string r;
-  long v;
-
-  o << "Header:\n";
-  t.getString("Radarname", r);
-  o << i << "RadarName: '" << r << "'\n";
-  t.getString("Typename", r);
-  o << i << "Typename: '" << r << "'\n";
-  r = t.getUnits();
-  o << i << "Units: '" << r << "'\n";
-  t.getLong("xBase", v);
-  o << i << "xBase: '" << v << "'\n";
-  t.getLong("yBase", v);
-  o << i << "yBase: '" << v << "'\n";
-  bool flag = t.getUseMissingAsUnavailable();
-
-  o << i << "NoMissing: '" << (flag ? "On" : "Off") << "'\n";
-  o << i << "Time: '" << t.getTime() << "'\n";
-  o << i << "Center: '" << t.getLocation() << "'\n";
-  o << "Data:\n";
-  o << i << "X:  " << myXs.size() << "\n";
-  o << i << "Y:  " << myYs.size() << "\n";
-  o << i << "Z:  " << myZs.size() << "\n";
-  o << i << "N:  " << myNums.size() << "\n";
-
-  o << i << "D:  " << myDems.size() << "\n";
-  o << i << "Xm: " << myXMissings.size() << "\n";
-  o << i << "Ym: " << myYMissings.size() << "\n";
-  o << i << "Zm: " << myZMissings.size() << "\n";
-  o << i << "Lm: " << myLMissings.size() << "\n";
-
-  // Dump the values
-  size_t perRow = 0;
-  size_t ipr    = 3;
-
-  //  o << std::fixed << std::setprecision(2);
-  o << "0: ";
-  for (size_t r = 0; r < myXs.size(); ++r) {
-    o << "(" << myXs[r] << "," << myYs[r] << "," << (int) myZs[r] << ", [" << myNums[r] << "/" << myDems[r] << "])";
-    // o << "("<<myXs[r]<<","<<myYs[r]<<","<<(int)(myZs[r])<<" ;
-    if (++perRow > ipr) {
-      o << "\n" << r << ":";
-      perRow = 0;
-    } else {
-      o << ",";
-    }
-  }
-  o << "\n";
-  o << "-------------------\n";
-  perRow = 0;
-  ipr    = 5;
-  for (size_t r = 0; r < myXMissings.size(); ++r) {
-    o << "(" << myXMissings[r] << "," << myYMissings[r] << "," << (int) (myZMissings[r]) << "," << myLMissings[r] <<
-      ")";
-    if (++perRow > ipr) {
-      o << "\n" << r << ":";
-      perRow = 0;
-    } else {
-      o << ",";
-    }
-  }
-  o << "\n";
-  o << std::defaultfloat;
-
-  return true;
-} // FusionBinaryTable::dumpToText
-
-#endif // if 0
-
 // ------------------------------------------------------------------------
 // Introspection Implementation
 // ------------------------------------------------------------------------
@@ -530,7 +438,7 @@ FusionBinaryTable::getTableInfo()
   TableInfo dataTable;
 
   dataTable.name        = "Data";
-  dataTable.size        = myXs.size();
+  dataTable.size        = (myDataPosition > 0) ? myValueSize : myXs.size();
   dataTable.columnNames = { "X", "Y", "Z", "N", "D" };
   dataTable.columnTypes = { "short", "short", "char", "float", "float" };
   dataTable.columnUnits = { "index", "index", "index", "sum", "weight_sum" };
@@ -540,7 +448,7 @@ FusionBinaryTable::getTableInfo()
   TableInfo missingTable;
 
   missingTable.name        = "MissingData";
-  missingTable.size        = myXMissings.size();
+  missingTable.size        = (myDataPosition > 0) ? myMissingSize : myXMissings.size();
   missingTable.columnNames = { "Xm", "Ym", "Zm", "Lm" };
   missingTable.columnTypes = { "short", "short", "char", "short" };
   missingTable.columnUnits = { "index", "index", "index", "run_length" };

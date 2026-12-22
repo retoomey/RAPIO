@@ -28,7 +28,7 @@ public:
   virtual void handleEndLoop(LatLonHeightGridIterator *, const LatLonHeightGrid&){ };
 };
 
-/**.
+/**
  * @brief Iterator for LatLonHeightGrid data with optimized performance.
  *
  * This iterator uses a visitor pattern for efficient processing of
@@ -69,16 +69,19 @@ public:
   setValue(float v)
   {
     // Note: DataGrid 3D arrays are mapped [Z][Y][X] in memory
-    (*myOutputArray)[myCurrentLayerIdx][myCurrentLatIdx][myCurrentLonIdx] = v;
+    if (myOutputArray) {
+      (*myOutputArray)[myCurrentLayerIdx][myCurrentLatIdx][myCurrentLonIdx] = v;
+    }
   }
 
   /** Set a terrain projection to use.  This is cpu cost over ram will project each time.
    * We 'might' provide a pre-remapped way where terrain is provided by [Y][X] which would
    * be ram cost over cpu */
-  void setTerrainProj(std::shared_ptr<LatLonGridProjection> terrProj){ myTerrainProj = terrProj; }
+  void setTerrainProj(std::shared_ptr<LatLonGridProjection> terrProj){ myTerrainProj = std::move(terrProj); }
 
   /** Do we have terrain information? */
-  bool haveTerrain(){ return (myTerrainProj != nullptr); }
+  bool
+  haveTerrain() const { return (myTerrainProj != nullptr); }
 
   /** Return terrain height in KM */
   inline float
@@ -109,7 +112,7 @@ public:
   getCurrentHeightKMs() const { return myCurrentHeightKMs; }
 
   inline float
-  getCurrentHeightMs() const { return myCurrentHeightKMs / 1000.0f; }
+  getCurrentHeightMs() const { return myCurrentHeightKMs * 1000.0f; }
 
   // --- Grid Metadata ---
   inline float
@@ -120,9 +123,12 @@ public:
 
   /** Get the data value */
   inline float
-  getValue()
+  getValue() const
   {
     // Note: DataGrid 3D arrays are mapped [Z][Y][X] in memory
+    if (!myOutputArray) {
+      return rapio::Constants::DataUnavailable;
+    }
     return (*myOutputArray)[myCurrentLayerIdx][myCurrentLatIdx][myCurrentLonIdx];
   }
 
@@ -132,8 +138,6 @@ public:
   // at least for now.
 
   /**
-   *
-   *
    * float center = it->getRelativeValue(0, 0, 0);
    * float above  = it->getRelativeValue(0, 0, 1);
    * float north  = it->getRelativeValue(0, 1, 0);
@@ -141,6 +145,10 @@ public:
   inline float
   getRelativeValue(int dx, int dy, int dz) const
   {
+    if (!myOutputArray) {
+      return rapio::Constants::DataUnavailable;
+    }
+
     int nx = static_cast<int>(myCurrentLonIdx) + dx;
     int ny = static_cast<int>(myCurrentLatIdx) + dy;
     int nz = static_cast<int>(myCurrentLayerIdx) + dz;
@@ -163,24 +171,24 @@ private:
   iterateColumnsImpl(LatLonHeightGridCallback& callback);
 
   LatLonHeightGrid& myGrid;
-  ArrayFloat3DPtr myOutputArray;
+  ArrayFloat3DPtr myOutputArray = nullptr;
 
-  size_t myCurrentLatIdx;
-  size_t myCurrentLonIdx;
-  size_t myCurrentLayerIdx;
+  size_t myCurrentLatIdx   = 0;
+  size_t myCurrentLonIdx   = 0;
+  size_t myCurrentLayerIdx = 0;
 
-  float myCurrentLatDegs;
-  float myCurrentLonDegs;
+  float myCurrentLatDegs = 0.0f;
+  float myCurrentLonDegs = 0.0f;
   std::vector<float> myCachedHeightsKM;
-  float myCurrentHeightKMs;
+  float myCurrentHeightKMs = 0.0f;
 
-  float myLatSpacing;
-  float myLonSpacing;
+  float myLatSpacing = 0.0f;
+  float myLonSpacing = 0.0f;
 
   std::shared_ptr<LatLonGridProjection> myTerrainProj = nullptr;
   float myCurrentTerrainHeightKMs = 0.0f;
 
-  size_t myStartY; ///< For sub grids for threads
-  size_t myEndY;   ///< For sub grids for threads
+  size_t myStartY = 0; ///< For sub grids for threads
+  size_t myEndY   = 0; ///< For sub grids for threads
 };
 } // namespace rapio

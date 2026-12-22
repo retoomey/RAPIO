@@ -4,6 +4,8 @@
 #include <rArray.h>
 #include <rArraySampler.h>
 
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <memory>
 
@@ -25,14 +27,18 @@ class RadialSet;
  * range conversions without requiring a full, computationally expensive reprojection.
  */
 struct RadialSetMapper : public ArrayMapper {
-  double           mySrcFirstGate, mySrcGateWidth;
-  double           myDstFirstGate, myDstGateWidth;
-  double           mySrcAzSpacing, myDstAzSpacing;
-  double           mySrcStartAz, myDstStartAz;
-  bool             myProjectGround;
-  double           myElevCos;
-  int              myAccuracy    = 1000;
-  int              myAccuracy360 = 360000;
+  double           mySrcFirstGate  = 0.0;
+  double           mySrcGateWidth  = 1.0;
+  double           myDstFirstGate  = 0.0;
+  double           myDstGateWidth  = 1.0;
+  double           mySrcAzSpacing  = 1.0;
+  double           myDstAzSpacing  = 1.0;
+  double           mySrcStartAz    = 0.0;
+  double           myDstStartAz    = 0.0;
+  bool             myProjectGround = false;
+  double           myElevCos       = 1.0;
+  int              myAccuracy      = 1000;
+  int              myAccuracy360   = 360000;
   std::vector<int> myAzToRadialNum;
 
   RadialSetMapper(const RadialSet& source, const RadialSet& dest, bool projectGround);
@@ -43,6 +49,10 @@ struct RadialSetMapper : public ArrayMapper {
   void
   map2D_X(size_t destJ_start, size_t count, float * outV) const override
   {
+    if (mySrcGateWidth <= 0.0) {
+      for (size_t j = 0; j < count; ++j) { outV[j] = -1.0f; }
+      return;
+    }
     for (size_t j = 0; j < count; ++j) {
       double destRange = myDstFirstGate + ((destJ_start + j) * myDstGateWidth);
       if (myProjectGround && (myElevCos != 0.0)) {
@@ -68,8 +78,8 @@ public:
    * Will pre-compute the radial number within this radial set
    *  that corresponds to every azimuth and provide access to
    *  this information.
-   *  @param rs RadialSet we are generating a look up for.
-   *  @param ac How accurate do you want the conversion to be?
+   *  @param owner RadialSet we are generating a look up for.
+   *  @param acc How accurate do you want the conversion to be?
    *  Larger numbers denote greater accuracy. Use at least 5. This
    *  is the accuracy of the radial lookup.
    */
@@ -79,35 +89,40 @@ public:
   inline bool
   AzRangeToRadialGate(const double& azDegs, const double& rangeKMs, int& radialNo, int& gateNo)
   {
-    const double rnMeters = rangeKMs * 1000.0; // FIXME: if we stored a KM variable could save math
+    if ((myGateWidthM <= 0.0) || (myNumGates <= 0) || (myNumRadials <= 0) || (myAccuracy360 <= 0)) {
+      return false;
+    }
+
+    const double rnMeters = rangeKMs * 1000.0;
 
     // ---------------------------------------
-    // Range check. The point would be in the cone of silence or outside scan
-    if ((rnMeters < myDistToFirstGateM) || (rnMeters >= myDistToLastGateM)) {
+    // Range check (rejects NaN and out-of-range in two comparisons)
+    if (!(rnMeters >= myDistToFirstGateM) || !(rnMeters < myDistToLastGateM)) {
       return false;
     }
 
     // ---------------------------------------
     // Azimuth check
-    const int azNo = static_cast<int>(azDegs * myAccuracy) % myAccuracy360;
+    int azNo = 0;
 
-    if (( azNo < 0) || ( azNo >= int(myAzToRadialNum.size())) ) {
+    if (!azimuthToBin(azDegs, azNo)) {
       return false;
     }
-    radialNo = myAzToRadialNum[ azNo ];
-    if (radialNo < 0) {
+
+    radialNo = myAzToRadialNum[azNo];
+    if ((radialNo < 0) || (radialNo >= myNumRadials)) {
       return false;
     }
 
     const double r = (rnMeters - myDistToFirstGateM) / myGateWidthM;
 
-    gateNo = static_cast<int>(r);
-    if ((gateNo < 0) || (gateNo >= myNumGates) ) {
+    if (!(r >= 0.0) || !(r < static_cast<double>(myNumGates))) {
       return false;
     }
 
+    gateNo = static_cast<int>(r);
     return true;
-  }
+  } // AzRangeToRadialGate
 
   /** Fills in the radial number and gatenumber that correspond
    *  to the azimuth and range passed in.
@@ -118,69 +133,77 @@ public:
    *
    * */
   inline bool
-  getValueAtAzRange(const double& azDegs, const double& rangeKMs, double& out, int& radialNo, int&  gateNo)
+  getValueAtAzRange(const double& azDegs, const double& rangeKMs, double& out, int& radialNo, int& gateNo)
   {
     gateNo   = -1;
     radialNo = -1;
+
+    if (!my2DLayer || (myGateWidthM <= 0.0) || (myValidGates <= 0) || (myValidRadials <= 0) || (myAccuracy360 <= 0)) {
+      return false;
+    }
+
     const double rnMeters = rangeKMs * 1000.0;
 
-    // If out of range can break early
-    // The point would be in the cone of silence or outside scan
-    if ((rnMeters < myDistToFirstGateM) || (rnMeters >= myDistToLastGateM)) {
-      return false;
-      // Say firstGate: 5 + (numGates: 10 * GateWidth:3)  = 35 last gate.
-      // Pass in rnMeters = 35.  35-5 = 30.  30/3 = 10 which is > 0-9 index.
-      // so should be >= in the f above
-    }
-
-    // Range 'should' be in the tilt, so check azimuth next
-    // const int azNo = int(azDegs * myAccuracy) % (360 * myAccuracy);
-    const int azNo = static_cast<int>(azDegs * myAccuracy) % myAccuracy360;
-
-    if (( azNo < 0) || ( azNo >= int(myAzToRadialNum.size())) ) {
-      return false;
-    }
-    radialNo = myAzToRadialNum[ azNo ];
-    const bool validRadial = (radialNo >= 0);
-
-    // Calculate range and gate numbers finally
-    // rnMeters must be < myDistToLastGateM here
-    if (myGateWidthM > 0) { // which 'should' always be true so what's up here.
-      gateNo = static_cast<int>( (rnMeters - myDistToFirstGateM) / myGateWidthM);
-    } else {
-      return false;
-    }
-    if ((gateNo < 0) || (gateNo >= myNumGates) ) {
+    // If out of range (or NaN) break early
+    if (!(rnMeters >= myDistToFirstGateM) || !(rnMeters < myDistToLastGateM)) {
       return false;
     }
 
-    out = validRadial ? (*my2DLayer)[radialNo][gateNo] : Constants::DataUnavailable;
-    return validRadial;
-  } // getRadialGate
+    int azNo = 0;
+
+    if (!azimuthToBin(azDegs, azNo)) {
+      return false;
+    }
+
+    radialNo = myAzToRadialNum[azNo];
+    const bool validRadial = (radialNo >= 0) && (radialNo < myValidRadials);
+
+    const double r = (rnMeters - myDistToFirstGateM) / myGateWidthM;
+
+    if (!(r >= 0.0) || !(r < static_cast<double>(myValidGates))) {
+      if (!validRadial) { radialNo = -1; }
+      return false;
+    }
+    gateNo = static_cast<int>(r);
+
+    if (!validRadial) {
+      out = Constants::DataUnavailable;
+      return false;
+    }
+
+    out = (*my2DLayer)[radialNo][gateNo];
+    return true;
+  } // getValueAtAzRange
 
   /** Experimental linear gate value fetcher (This dampens even with just 3 gates) */
   inline bool
-  getValueAtAzRangeL(const double& azDegs, const double& rangeKMs, double& out, int& radialNo, int&  gateNo)
+  getValueAtAzRangeL(const double& azDegs, const double& rangeKMs, double& out, int& radialNo, int& gateNo)
   {
     gateNo   = -1;
     radialNo = -1;
+
+    if (!my2DLayer || (myGateWidthM <= 0.0) || (myValidGates <= 0) || (myValidRadials <= 0) || (myAccuracy360 <= 0)) {
+      return false;
+    }
+
     const double rnMeters = rangeKMs * 1000.0;
 
     // ---------------------------------------
-    // Range check. The point would be in the cone of silence or outside scan
-    if ((rnMeters < myDistToFirstGateM) || (rnMeters >= myDistToLastGateM)) {
+    // Range check (rejects NaN and out-of-range)
+    if (!(rnMeters >= myDistToFirstGateM) || !(rnMeters < myDistToLastGateM)) {
       return false;
     }
 
     // ---------------------------------------
     // Azimuth check
-    const int azNo = static_cast<int>(azDegs * myAccuracy) % myAccuracy360;
+    int azNo = 0;
 
-    if (( azNo < 0) || ( azNo >= int(myAzToRadialNum.size())) ) {
+    if (!azimuthToBin(azDegs, azNo)) {
       return false;
     }
-    radialNo = myAzToRadialNum[ azNo ];
-    if (radialNo < 0) {
+
+    radialNo = myAzToRadialNum[azNo];
+    if ((radialNo < 0) || (radialNo >= myValidRadials)) {
       radialNo = -1;
       return false;
     }
@@ -188,6 +211,11 @@ public:
     // ---------------------------------------
     // Percentage of gate coverage and gate number
     const double r = (rnMeters - myDistToFirstGateM) / myGateWidthM;
+
+    if (!(r >= 0.0) || !(r < static_cast<double>(myValidGates))) {
+      radialNo = -1;
+      return false;
+    }
 
     gateNo = static_cast<int>(r); // Rounded floor example 15.4 --> 15
 
@@ -202,7 +230,7 @@ public:
 
     // Lower/upper values if any...
     const double L = (gateNo > 0) ? (*my2DLayer)[radialNo][gateNo - 1] : Constants::DataUnavailable;
-    const double U = (gateNo < myNumGates) ? (*my2DLayer)[radialNo][gateNo + 1] : Constants::DataUnavailable;
+    const double U = (gateNo + 1 < myValidGates) ? (*my2DLayer)[radialNo][gateNo + 1] : Constants::DataUnavailable;
 
     // Original out is center in formula, for linear gate interpolation
     // ---------------------
@@ -241,21 +269,44 @@ public:
 
 protected:
 
+  /** Fast azimuth-to-bin helper: zero-fmod fast path for standard [0, 360) azimuths,
+   *  with clean wraparound for negative or multi-turn angles and NaN/Inf rejection. */
+  inline bool
+  azimuthToBin(double azDegs, int& azNo) const
+  {
+    if ((azDegs >= 0.0) && (azDegs < 360.0)) {
+      azNo = static_cast<int>(azDegs * myAccuracy);
+      if (azNo >= myAccuracy360) { azNo = 0; }
+      return (azNo >= 0) && (azNo < static_cast<int>(myAzToRadialNum.size()));
+    }
+    if (!std::isfinite(azDegs)) {
+      return false;
+    }
+    double wrapped = std::fmod(azDegs, 360.0);
+
+    if (wrapped < 0.0) {
+      wrapped += 360.0;
+    }
+    azNo = static_cast<int>(wrapped * myAccuracy);
+    if (azNo >= myAccuracy360) { azNo = 0; }
+    return (azNo >= 0) && (azNo < static_cast<int>(myAzToRadialNum.size()));
+  }
+
   /*** Initialize to a RadialSet */
   void
   initToRadialSet(RadialSet&);
 
   /** Cache current set 2D layer */
-  ArrayFloat2DPtr my2DLayer;
+  ArrayFloat2DPtr my2DLayer = nullptr;
 
   // -----------------------------------------------------
   // Lookup overlay variables
 
   /** The precision or number of bins per radial we use for lookup */
-  int myAccuracy;
+  int myAccuracy = 1000;
 
   /** Cached myAccuracy times 360 for lookup speed (360*myAccuracy) */
-  int myAccuracy360;
+  int myAccuracy360 = 360000;
 
   /** Lookup from azimuth to index of radial for this azimuth */
   std::vector<int> myAzToRadialNum;
@@ -264,27 +315,31 @@ protected:
   // Range calculation variables
 
   /** The distance of a gate used for calculating range */
-  double myGateWidthM;
+  double myGateWidthM = 0.0;
 
   /** The distance to first gate of the RadialSet we're linked to */
-  double myDistToFirstGateM;
+  double myDistToFirstGateM = 0.0;
 
   /** The distance at end of last gate myDistToFirstGateM+(myNumGates*myGateWidthM)*/
-  double myDistToLastGateM;
+  double myDistToLastGateM = 0.0;
 
   /** The number of gates assumed for calculating range */
-  int myNumGates;
+  int myNumGates = 0;
 
   /** The number of radials */
-  int myNumRadials;
+  int myNumRadials = 0;
+
+  /** Cached validated layer bounds (min of RadialSet dims and backing multi_array shape) */
+  int myValidRadials = 0;
+  int myValidGates   = 0;
 
   // -----------------------------------------------------
   // Caching of radial set values for speed
 
   /** Cache center degrees */
-  float myCenterLatDegs;
+  float myCenterLatDegs = 0.0f;
 
   /** Cache center degrees */
-  float myCenterLonDegs;
+  float myCenterLonDegs = 0.0f;
 };
 }

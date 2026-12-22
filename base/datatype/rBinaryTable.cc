@@ -9,9 +9,8 @@
 using namespace rapio;
 using namespace std;
 
-// Bleh we _really_ need to check the signature, BEFORE
-// creating the object.  Thus a factory.
-const size_t BinaryTable::BLOCK_LEVEL = 1;
+// Out-of-line definition for C++14 ODR compatibility if address/reference is ever taken
+constexpr size_t BinaryTable::BLOCK_LEVEL;
 
 BinaryTable::BinaryTable() : myRowSize(0), myLastFileVersion(0)
 {
@@ -157,8 +156,6 @@ BinaryTable::getBlockLevels(std::vector<std::string>& levels) const
   // The root level...every binary file will have this
   // Subclasses should call this and then append their own unique block level
   levels.push_back("W2");
-
-  // SUBCLASS::BLOCK_LEVEL = levels.size();
 }
 
 size_t
@@ -201,26 +198,17 @@ BinaryTable::matchBlockLevel(size_t level) const
   const size_t classLevelSize = classLevels.size();
   const size_t fileLevelSize  = myLastFileBlockLevels.size();
 
-  if ((level > fileLevelSize) || (level > classLevelSize)) {
-    return (false); // We don't have this level's data obviously
+  if ((level == 0) || (level > fileLevelSize) || (level > classLevelSize)) {
+    return false;
   }
 
-  if (level == 0) {
-    return (false); // Level base is 1
-  }
-
-  // Match every level top down...
-  bool match = true;
-
-  level--; // shift to zero base
-
-  for (size_t i = 0; i < level; i++) {
+  // Match every level top down (level is 1-based; check indices [0..level-1]).
+  for (size_t i = 0; i < level; ++i) {
     if (classLevels[i] != myLastFileBlockLevels[i]) {
-      match = false;
-      break;
+      return false;
     }
   }
-  return (match);
+  return true;
 }
 
 void
@@ -247,12 +235,12 @@ BinaryTable::magicToBlockLevels(
   std::string_view        source,
   std::vector<std::string>& blocks)
 {
+  blocks.clear();
   // We might read a bad file and have some crazy string...so we'll
   // do some sanity first...
   if (source.size() > 1000) {
     fLogSevere("Magic string for file seems suspicious, probably bad data...");
   } else {
-    blocks.clear();
     Strings::split(source, '-', &blocks);
   }
 }
@@ -260,10 +248,21 @@ BinaryTable::magicToBlockLevels(
 bool
 BinaryTable::readBlock(const std::string& /*path*/, FILE * fp)
 {
+  myLastFileBlockLevels.clear();
+  myLastFileVersion = 0;
+
+  if (fp == nullptr) {
+    fLogSevere("BinaryTable: null FILE* passed to readBlock");
+    return false;
+  }
+
   // 1. Read the magic marker name...
   std::string disk_magic;
 
-  BinaryIO::read_string8(disk_magic, fp);
+  if (!BinaryIO::read_string8(disk_magic, fp)) {
+    fLogSevere("BinaryTable: failed to read magic header");
+    return false;
+  }
   magicToBlockLevels(disk_magic, myLastFileBlockLevels);
 
   // Check block level...this is the base class, so
@@ -271,14 +270,16 @@ BinaryTable::readBlock(const std::string& /*path*/, FILE * fp)
   // and also a bad file, etc would catch here quickly
   if (!matchBlockLevel(BinaryTable::BLOCK_LEVEL)) {
     fLogSevere("This file doesn't have a marker as a WDSS2 raw file");
-    myLastFileVersion = 0;
-    return (false);
+    return false;
   }
 
   // 2. Read the file version number...
-  size_t file_version;
+  size_t file_version = 0;
 
-  BinaryIO::read_type<size_t>(file_version, fp);
+  if (!BinaryIO::read_type<size_t>(file_version, fp)) {
+    fLogSevere("BinaryTable: truncated header reading version");
+    return false;
+  }
   myLastFileVersion = file_version;
 
   // Check the file version number....
@@ -287,37 +288,50 @@ BinaryTable::readBlock(const std::string& /*path*/, FILE * fp)
     fLogSevere(
       "Trying to read a binary file with version number {} while is too new vs our version of {}. You need a newer build", file_version,
       ourVersion);
-    return (false);
+    return false;
   }
 
   // Get the full data type (specialization)
-  BinaryIO::read_string8(myDataType, fp);
+  if (!BinaryIO::read_string8(myDataType, fp)) {
+    fLogSevere("BinaryTable: truncated header reading data type");
+    myLastFileVersion = 0;
+    return false;
+  }
 
-  return (true);
+  return true;
 } // BinaryTable::readBlock
 
 bool
 BinaryTable::writeBlock(FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
+
   // 1. Write the magic marker name...
   std::string magic;
   std::vector<std::string> classLevels;
 
   getBlockLevels(classLevels); // Virtual so full subclass name
   blockLevelsToMagic(classLevels, magic);
-  BinaryIO::write_string8(magic, fp);
+  if (!BinaryIO::write_string8(magic, fp)) {
+    return false;
+  }
 
   // 2. Write the file version number...
   const size_t version = getVersion();
 
-  BinaryIO::write_type<size_t>(version, fp);
+  if (!BinaryIO::write_type<size_t>(version, fp)) {
+    return false;
+  }
 
   // 3. Write a data type always.  We can use this to create the
   // proper class on read.  Makes the whole block thing kinda silly
   // but we need to be able to back read MRMS at least for now
   // "Toomey was here" still in MRMS, we'll assume RObsBinaryTable;
+  if (!BinaryIO::write_string8(myDataType, fp)) {
+    return false;
+  }
 
-  BinaryIO::write_string8(myDataType, fp);
-
-  return (true);
+  return true;
 }

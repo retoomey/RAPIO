@@ -65,14 +65,14 @@ makeSyntheticDemFile(double centerLat, double centerLon)
 
   auto& data = dem->getFloat2DRef();
   for (size_t i = 0; i < nLat; ++i) {
-    const double lat = nw.getLatitudeDeg() - static_cast<double>(i) * resDeg;
+    const double lat = nw.getLatitudeDeg() - (static_cast<double>(i) + 0.5) * resDeg;
     for (size_t j = 0; j < nLon; ++j) {
-      const double lon = nw.getLongitudeDeg() + static_cast<double>(j) * resDeg;
+      const double lon = nw.getLongitudeDeg() + (static_cast<double>(j) + 0.5) * resDeg;
       // Place a tall ridge due north (az ~ 0 deg) around ~25-40 km from radar, flat elsewhere
       const double dLat = lat - centerLat;
       const double dLon = lon - centerLon;
-      if (dLat > 0.18 && dLat < 0.35 && std::abs(dLon) < 0.15) {
-        data[i][j] = 2500.0f; // 2.5 km ridge (blocks 0.5 deg beam, cleared by 2.5 deg? Wait: check angle)
+      if (dLat > 0.22 && dLat < 0.35 && std::abs(dLon) < 0.15) {
+        data[i][j] = 2500.0f; // 2.5 km ridge (blocks 0.5 deg beam, cleared by 6.0 deg beam)
       } else {
         data[i][j] = 0.0f;
       }

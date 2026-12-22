@@ -9,8 +9,8 @@
 using namespace rapio;
 using namespace std;
 
-size_t WObsBinaryTable::BLOCK_LEVEL;
-size_t RObsBinaryTable::BLOCK_LEVEL;
+constexpr size_t WObsBinaryTable::BLOCK_LEVEL;
+constexpr size_t RObsBinaryTable::BLOCK_LEVEL;
 
 // Weighted  ----------------------------------------
 //
@@ -20,12 +20,30 @@ WObsBinaryTable::getBlockLevels(std::vector<std::string>& levels) const
   // Level stack
   BinaryTable::getBlockLevels(levels);
   levels.push_back("W");
-  WObsBinaryTable::BLOCK_LEVEL = levels.size();
 }
 
 bool
 WObsBinaryTable::readBlock(const std::string& path, FILE * fp)
 {
+  auto resetWObs = [this]() {
+      markedLines.clear();
+      x.clear();
+      y.clear();
+      z.clear();
+      newvalue.clear();
+      scaled_dist.clear();
+      elevWeightScaled.clear();
+      typeName.clear();
+      markedLinesCacheFile.clear();
+      lat        = 0.0f;
+      lon        = 0.0f;
+      ht         = 0.0f;
+      data_time  = 0;
+      valid_time = 0;
+    };
+
+  resetWObs();
+
   // Blocks have to be ordered by magic string
   // If superclass was able to read its block, then...
   if (BinaryTable::readBlock(path, fp) &&
@@ -33,37 +51,61 @@ WObsBinaryTable::readBlock(const std::string& path, FILE * fp)
   {
     // ----------------------------------------------------------
     // Read our data block if available (match with write below)
-    BinaryIO::read_string8(typeName, fp);
-    myTypeName = typeName;
-
-    // Handle units
     std::string unit;
-    BinaryIO::read_string8(unit, fp);
-    setUnits(unit);
+    if (!BinaryIO::read_string8(typeName, fp) ||
+      !BinaryIO::read_string8(unit, fp) ||
+      !BinaryIO::read_type<float>(lat, fp) ||
+      !BinaryIO::read_type<float>(lon, fp) ||
+      !BinaryIO::read_type<float>(ht, fp) ||
+      !BinaryIO::read_type<time_t>(data_time, fp) ||
+      !BinaryIO::read_type<time_t>(valid_time, fp) ||
+      !BinaryIO::read_string8(markedLinesCacheFile, fp))
+    {
+      fLogSevere("WObsBinaryTable: truncated metadata header in {}", path);
+      resetWObs();
+      return false;
+    }
 
-    BinaryIO::read_type<float>(lat, fp);
-    BinaryIO::read_type<float>(lon, fp);
-    BinaryIO::read_type<float>(ht, fp);
-    myLocation = LLH(lat, lon, ht / 1000.0);
-    BinaryIO::read_type<time_t>(data_time, fp);
-    BinaryIO::read_type<time_t>(valid_time, fp);
+    myTypeName = typeName;
+    setUnits(unit);
+    myLocation = LLH(lat, lon, ht / 1000.0f);
+    setTime(Time(data_time, 0.0));
 
     fLogInfo("RAW INFO: {}/{},{},{},{},{},{}", typeName, unit, lat, lon, ht, data_time, valid_time);
+
     // Handle the marked lines reading in...
-    BinaryIO::read_string8(markedLinesCacheFile, fp);
-    if (markedLinesCacheFile == "") {
-      BinaryIO::read_vector(markedLines, fp);
+    if (markedLinesCacheFile.empty()) {
+      if (!BinaryIO::read_vector(markedLines, fp)) {
+        fLogSevere("WObsBinaryTable: failed reading markedLines vector in {}", path);
+        resetWObs();
+        return false;
+      }
     } else {
       fLogSevere("RAWERROR: RAW File wants us to read a cached file, not supported.");
     }
 
     // Read the six default arrays that always read
-    BinaryIO::read_vector(x, fp);
-    BinaryIO::read_vector(y, fp);
-    BinaryIO::read_vector(z, fp);
-    BinaryIO::read_vector(newvalue, fp);
-    BinaryIO::read_vector(scaled_dist, fp);
-    BinaryIO::read_vector(elevWeightScaled, fp);
+    if (!BinaryIO::read_vector(x, fp) ||
+      !BinaryIO::read_vector(y, fp) ||
+      !BinaryIO::read_vector(z, fp) ||
+      !BinaryIO::read_vector(newvalue, fp) ||
+      !BinaryIO::read_vector(scaled_dist, fp) ||
+      !BinaryIO::read_vector(elevWeightScaled, fp))
+    {
+      fLogSevere("WObsBinaryTable: failed reading observation vectors in {}", path);
+      resetWObs();
+      return false;
+    }
+
+    const size_t nObs = x.size();
+    if ((y.size() != nObs) || (z.size() != nObs) ||
+      (newvalue.size() != nObs) || (scaled_dist.size() != nObs) ||
+      (elevWeightScaled.size() != nObs))
+    {
+      fLogSevere("WObsBinaryTable: observation column length mismatch in {}", path);
+      resetWObs();
+      return false;
+    }
 
     // ----------------------------------------------------------
     return true;
@@ -76,40 +118,52 @@ WObsBinaryTable::readBlock(const std::string& path, FILE * fp)
 bool
 WObsBinaryTable::writeBlock(FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
+
+  const size_t nObs = x.size();
+
+  if ((y.size() != nObs) || (z.size() != nObs) ||
+    (newvalue.size() != nObs) || (scaled_dist.size() != nObs) ||
+    (elevWeightScaled.size() != nObs))
+  {
+    fLogSevere("WObsBinaryTable: observation column length mismatch on write");
+    return false;
+  }
+
   if (BinaryTable::writeBlock(fp)) {
     // ----------------------------------------------------------
     // Write our data block if available (match with read above)
-
-    // Header
-    BinaryIO::write_string8(typeName, fp);
-
-    // Handle units
     std::string unit = getUnits();
-    BinaryIO::write_string8(unit, fp);
 
-    BinaryIO::write_type<float>(lat, fp);
-    BinaryIO::write_type<float>(lon, fp);
-    BinaryIO::write_type<float>(ht, fp);
-    BinaryIO::write_type<time_t>(data_time, fp);
-    BinaryIO::write_type<time_t>(valid_time, fp);
+    bool ok = true;
+    ok = ok && BinaryIO::write_string8(typeName, fp);
+    ok = ok && BinaryIO::write_string8(unit, fp);
+    ok = ok && BinaryIO::write_type<float>(lat, fp);
+    ok = ok && BinaryIO::write_type<float>(lon, fp);
+    ok = ok && BinaryIO::write_type<float>(ht, fp);
+    ok = ok && BinaryIO::write_type<time_t>(data_time, fp);
+    ok = ok && BinaryIO::write_type<time_t>(valid_time, fp);
+    ok = ok && BinaryIO::write_string8(markedLinesCacheFile, fp);
 
-    // Handle the marked lines writing out...
-    BinaryIO::write_string8(markedLinesCacheFile, fp);
-    if (markedLinesCacheFile == "") {
-      BinaryIO::write_vector("Marked", markedLines, fp);
+    if (ok && markedLinesCacheFile.empty()) {
+      ok = BinaryIO::write_vector("Marked", markedLines, fp);
     }
 
     // Write the six default arrays that always write
-    BinaryIO::write_vector("X", x, fp);
-    BinaryIO::write_vector("Y", y, fp);
-    BinaryIO::write_vector("Z", z, fp);
-    BinaryIO::write_vector("V", newvalue, fp);
-    BinaryIO::write_vector("Scaled", scaled_dist, fp);
-    BinaryIO::write_vector("ElevScaled", elevWeightScaled, fp);
+    ok = ok && BinaryIO::write_vector("X", x, fp);
+    ok = ok && BinaryIO::write_vector("Y", y, fp);
+    ok = ok && BinaryIO::write_vector("Z", z, fp);
+    ok = ok && BinaryIO::write_vector("V", newvalue, fp);
+    ok = ok && BinaryIO::write_vector("Scaled", scaled_dist, fp);
+    ok = ok && BinaryIO::write_vector("ElevScaled", elevWeightScaled, fp);
+
+    if (!ok) {
+      fLogSevere("WObsBinaryTable: I/O error writing block");
+    }
     // ----------------------------------------------------------
-    return true;
-  } else {
-    // No need to error, weighted already did...
+    return ok;
   }
   return false;
 } // WObsBinaryTable::writeBlock
@@ -132,7 +186,6 @@ WObsBinaryTable::getTableInfo()
   dataTable.columnUnits = { "index", "index", "index", "value", "w1", "w2" };
   info.push_back(dataTable);
 
-  // We can also introspect the markedLines if needed, but for standard dumping, the primary vectors are key
   return info;
 }
 
@@ -167,12 +220,21 @@ RObsBinaryTable::getBlockLevels(std::vector<std::string>& levels) const
   // Level stack
   WObsBinaryTable::getBlockLevels(levels);
   levels.push_back("R");
-  RObsBinaryTable::BLOCK_LEVEL = levels.size();
 }
 
 bool
 RObsBinaryTable::readBlock(const std::string& path, FILE * fp)
 {
+  auto resetRObs = [this]() {
+      radarName.clear();
+      vcp  = 0;
+      elev = 0.0f;
+      azimuth.clear();
+      aztime.clear();
+    };
+
+  resetRObs();
+
   // Blocks have to be ordered by magic string
   // If superclass was able to read its block, then...
   if (WObsBinaryTable::readBlock(path, fp) &&
@@ -180,15 +242,22 @@ RObsBinaryTable::readBlock(const std::string& path, FILE * fp)
   {
     // ----------------------------------------------------------
     // Read our data block if available (match with write below)
+    if (!BinaryIO::read_string8(radarName, fp) ||
+      !BinaryIO::read_type<int>(vcp, fp) ||
+      !BinaryIO::read_type<float>(elev, fp) ||
+      !BinaryIO::read_vector(azimuth, fp) ||
+      !BinaryIO::read_vector<mrmstime>(aztime, fp))
+    {
+      fLogSevere("RObsBinaryTable: truncated or corrupt RObs block in {}", path);
+      resetRObs();
+      return false;
+    }
 
-    // More header for us....
-    BinaryIO::read_string8(radarName, fp);
-    BinaryIO::read_type<int>(vcp, fp);    // fread( &vcp, sizeof(int), 1, fp );
-    BinaryIO::read_type<float>(elev, fp); // fread( &elev, sizeof(float), 1, fp );
-
-    // And our arrays
-    BinaryIO::read_vector(azimuth, fp);
-    BinaryIO::read_vector<mrmstime>(aztime, fp);
+    if ((azimuth.size() != x.size()) || (aztime.size() != x.size())) {
+      fLogSevere("RObsBinaryTable: azimuth/aztime vector length mismatch against observations in {}", path);
+      resetRObs();
+      return false;
+    }
 
     // ----------------------------------------------------------
     return true;
@@ -196,29 +265,36 @@ RObsBinaryTable::readBlock(const std::string& path, FILE * fp)
     fLogSevere("RObsBinaryTable: Missing our data in .raw file");
   }
   return false;
-}
+} // RObsBinaryTable::readBlock
 
 bool
 RObsBinaryTable::writeBlock(FILE * fp)
 {
+  if (fp == nullptr) {
+    return false;
+  }
+
+  if ((azimuth.size() != x.size()) || (aztime.size() != x.size())) {
+    fLogSevere("RObsBinaryTable: azimuth/aztime vector length mismatch on write");
+    return false;
+  }
+
   // Blocks have to be ordered by magic string
   if (WObsBinaryTable::writeBlock(fp)) {
     // ----------------------------------------------------------
     // Write our data block if available (match with read above)
+    bool ok = true;
+    ok = ok && BinaryIO::write_string8(radarName, fp);
+    ok = ok && BinaryIO::write_type<int>(vcp, fp);
+    ok = ok && BinaryIO::write_type<float>(elev, fp);
+    ok = ok && BinaryIO::write_vector("Azimuth", azimuth, fp);
+    ok = ok && BinaryIO::write_vector("Aztime", aztime, fp);
 
-    // Header...
-    BinaryIO::write_string8(radarName, fp);
-    BinaryIO::write_type<int>(vcp, fp);    // fwrite( &vcp, sizeof(int), 1, fp );
-    BinaryIO::write_type<float>(elev, fp); // fwrite( &elev, sizeof(float), 1, fp );
-
-    // Data...
-    BinaryIO::write_vector("Azimuth", azimuth, fp);
-    BinaryIO::write_vector("Aztime", aztime, fp);
-
+    if (!ok) {
+      fLogSevere("RObsBinaryTable: I/O error writing RObs block");
+    }
     // ----------------------------------------------------------
-    return true;
-  } else {
-    // No need to error, weighted already did...
+    return ok;
   }
   return false;
 }
@@ -254,7 +330,7 @@ RObsBinaryTable::getFloatVector(const std::string& name)
   if (name == "Epoch") {
     std::vector<float> times(aztime.size());
     for (size_t i = 0; i < aztime.size(); ++i) {
-      times[i] = aztime[i].epoch_sec + aztime[i].frac_sec;
+      times[i] = static_cast<float>(static_cast<double>(aztime[i].epoch_sec) + aztime[i].frac_sec);
     }
     return times;
   }

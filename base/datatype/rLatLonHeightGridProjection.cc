@@ -1,8 +1,8 @@
 #include "rLatLonHeightGrid.h"
 #include "rLatLonHeightGridProjection.h"
-// #include "rProject.h"
 
-// #include <iostream>
+#include <algorithm>
+#include <cmath>
 
 using namespace rapio;
 using namespace std;
@@ -10,54 +10,75 @@ using namespace std;
 LatLonHeightGridProjection::LatLonHeightGridProjection(const std::string& layer,
   LatLonHeightGrid *                                                    owner) : DataProjection(layer)
 {
-  // Grab everything we need from the LatLonGrid
-  // Note changing LatLonGrid, etc. will invalidate the projection
+  if (owner == nullptr) {
+    return;
+  }
+
   auto& l = *owner;
 
-  my3DLayer = l.getFloat3DPtr(layer);
-  // my3DLayer    = l.getFloat3D(layer.c_str());
-  myLatNWDegs  = l.myLocation.getLatitudeDeg();
-  myLonNWDegs  = l.myLocation.getLongitudeDeg();
-  myLatSpacing = l.myLatSpacing;
-  myLonSpacing = l.myLonSpacing;
-  myNumLats    = l.getNumLats();
-  myNumLons    = l.getNumLons();
+  my3DLayer       = l.getFloat3DPtr(layer);
+  myLatNWDegs     = l.myLocation.getLatitudeDeg();
+  myLonNWDegs     = l.myLocation.getLongitudeDeg();
+  myLatSpacing    = l.myLatSpacing;
+  myLonSpacing    = l.myLonSpacing;
+  myNumLats       = l.getNumLats();
+  myNumLons       = l.getNumLons();
+  myInvLatSpacing = (myLatSpacing > 0.0f) ? (1.0 / static_cast<double>(myLatSpacing)) : 0.0;
+  myInvLonSpacing = (myLonSpacing > 0.0f) ? (1.0 / static_cast<double>(myLonSpacing)) : 0.0;
+  myLonWidth      = static_cast<double>(myLonSpacing) * static_cast<double>(myNumLons);
 }
 
 double
 LatLonHeightGridProjection::getValueAtLL(double latDegs, double lonDegs)
 {
-  // Try to do this quick and efficient, called a LOT
-  const double xd = (myLatNWDegs - latDegs) / myLatSpacing;
-  const int x     = std::round(xd);
-
-  if ((x < 0) || (x >= static_cast<int>(myNumLats))) {
+  if (!my3DLayer || (myInvLatSpacing <= 0.0) || (myInvLonSpacing <= 0.0)) {
     return Constants::DataUnavailable;
   }
 
-  // Try to wrap reasonably.
-  if (lonDegs < myLonNWDegs) {
-    lonDegs += 360;
-  } else if (lonDegs > (myLonNWDegs + myLonSpacing * myNumLons)) {
-    lonDegs -= 360; // < -180 web wrap forward.
-  }
-  const double yd = (lonDegs - myLonNWDegs) / myLonSpacing;
-  const int y     = std::round(yd);
+  // LatLonHeightGrid allocates its 3D array as { num_layers, num_lats, num_lons } -> [Ht][Lat][Lon].
+  const auto * shape   = my3DLayer->shape();
+  const size_t numLats = std::min(myNumLats, shape[1]);
+  const size_t numLons = std::min(myNumLons, shape[2]);
 
-  if ((y < 0) || (y >= static_cast<int>(myNumLons))) {
+  if ((shape[0] == 0) || (numLats == 0) || (numLons == 0)) {
     return Constants::DataUnavailable;
   }
 
-  return (*my3DLayer)[size_t(x)][size_t(y)][0];
-}
+  const double xd = (myLatNWDegs - latDegs) * myInvLatSpacing;
+
+  if (!(xd >= 0.0) || (xd >= static_cast<double>(numLats))) {
+    return Constants::DataUnavailable;
+  }
+  const size_t x = static_cast<size_t>(xd);
+
+  double deltaLon = lonDegs - myLonNWDegs;
+
+  if (deltaLon < 0.0) {
+    deltaLon += 360.0;
+  } else if ((deltaLon >= 360.0) || (deltaLon > myLonWidth)) {
+    deltaLon -= 360.0;
+  }
+
+  const double yd = deltaLon * myInvLonSpacing;
+
+  if (!(yd >= 0.0) || (yd >= static_cast<double>(numLons))) {
+    return Constants::DataUnavailable;
+  }
+  const size_t y = static_cast<size_t>(yd);
+
+  return (*my3DLayer)[0][x][y];
+} // LatLonHeightGridProjection::getValueAtLL
 
 bool
 LatLonHeightGridProjection::LLCoverageCenterDegree(const float degreeOut, const size_t numRows, const size_t numCols,
   float& topDegs, float& leftDegs, float& deltaLatDegs, float& deltaLonDegs)
 {
-  // location is the top left, find the absolute center (for x, y > 0)
-  const auto lonc = myLonNWDegs + (myLonSpacing * myNumLons * 0.5);
-  const auto latc = myLatNWDegs - (myLatSpacing * myNumLats * 0.5);
+  if ((numRows == 0) || (numCols == 0)) {
+    return false;
+  }
+
+  const float lonc = static_cast<float>(myLonNWDegs + (static_cast<double>(myLonSpacing) * myNumLons * 0.5));
+  const float latc = static_cast<float>(myLatNWDegs - (static_cast<double>(myLatSpacing) * myNumLats * 0.5));
 
   Project::createLatLonGrid(latc, lonc, degreeOut, numRows, numCols, topDegs, leftDegs, deltaLatDegs, deltaLonDegs);
   return true;
@@ -69,8 +90,8 @@ LatLonHeightGridProjection::LLCoverageFull(size_t& numRows, size_t& numCols,
 {
   numRows      = myNumLats;
   numCols      = myNumLons;
-  topDegs      = myLatNWDegs;
-  leftDegs     = myLonNWDegs;
+  topDegs      = static_cast<float>(myLatNWDegs);
+  leftDegs     = static_cast<float>(myLonNWDegs);
   deltaLatDegs = -myLatSpacing;
   deltaLonDegs = myLonSpacing;
   return true;
@@ -82,36 +103,22 @@ LatLonHeightGridProjection::LLCoverageTile(
   const float centerLatDegs, const float centerLonDegs,
   float& topDegs, float& leftDegs, float& deltaLatDegs, float& deltaLonDegs)
 {
-  // Zoom level is based on the earth size
-  // https://wiki.openstreetmap.org/wiki/Zoom_levels
-  // Open street map uses earth radius of 6372.7982 km
+  if ((numRows == 0) || (numCols == 0)) {
+    return false;
+  }
 
-  // Use half degree calculation as the 'degreeout'
-  // Ok this should be correct even for spherical mercator..since the east-west
-  // matches geodetic.  North-south is where the stretching is.
-  const double degWidth  = 360.0 / pow(2, zoomLevel); // lol I wrote 2 ^ zoomlevel which is not c++
-  const double halfDeg   = degWidth * 0.5;
-  const double degreeOut = halfDeg;
+  const double degWidth  = 360.0 / std::pow(2.0, static_cast<double>(zoomLevel));
+  const double degreeOut = degWidth * 0.5;
 
-  //  Project::createLatLonGrid(centerLatDegs, centerLonDegs, degreeOut, numRows, numCols, topDegs, leftDegs, deltaLatDegs,
-  //    deltaLonDegs);
-  auto lon = centerLonDegs;
+  const double lon = centerLonDegs;
 
-  // These 'should' project back to x1/x2
-  leftDegs = lon - degreeOut;
-  auto rightDegs = lon + degreeOut;
+  leftDegs = static_cast<float>(lon - degreeOut);
+  const double rightDegs = lon + degreeOut;
+  const double width     = rightDegs - leftDegs;
 
-  // All these are meaningless I think...we need to project left and
-  // right to X, then use _that_ width I think
-  auto width = rightDegs - leftDegs;
+  deltaLonDegs = static_cast<float>(width / static_cast<double>(numCols));
+  deltaLatDegs = -deltaLonDegs;
 
-  deltaLonDegs = width / numCols;
-
-  // To keep aspect ratio per cell, use deltaLon to back calculate
-  deltaLatDegs = -deltaLonDegs; // keep the same square per pixel
-  auto lat = centerLatDegs;
-
-  topDegs = lat - (deltaLatDegs * numRows * 0.5);
-
+  topDegs = static_cast<float>(centerLatDegs - (static_cast<double>(deltaLatDegs) * numRows * 0.5));
   return true;
-} // LatLonGridProjection::LLCoverageTile
+}

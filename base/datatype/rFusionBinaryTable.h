@@ -32,7 +32,7 @@ public:
 
   /** Non-stream add ability (possibly could stream as well but need API changes) */
   inline void
-  add(float& n, float& d, short& x, short& y, short& z)
+  add(float n, float d, short x, short y, short z)
   {
     myNums.push_back(n);
     myDems.push_back(d);
@@ -44,7 +44,7 @@ public:
 
   /** Non-stream add RLE missing ability */
   inline void
-  addMissing(size_t& x, size_t& y, size_t& z, size_t& l)
+  addMissing(size_t x, size_t y, size_t z, size_t l)
   {
     myXMissings.push_back(static_cast<short>(x)); // reducing size_t to short...
     myYMissings.push_back(static_cast<short>(y));
@@ -69,9 +69,8 @@ public:
   virtual bool
   writeBlock(FILE * fp) override;
 
-  /** Our block level...which is level 1 and the first always.  Every subclass
-   * should increase their count by 1 (depth of subclass tree.  Siblings have same value) */
-  static size_t BLOCK_LEVEL;
+  /** Our block level (W2-F -> depth 2) */
+  static constexpr size_t BLOCK_LEVEL = 2;
 
   /** Get the block level magic vector for this class. */
   virtual void
@@ -141,7 +140,6 @@ protected:
   short myYBlock;      ///< Y current
   char myZBlock;       ///< Z current
   short myLengthBlock; ///< Length current
-
 
 public:
   // Data stored (ONLY if self contained. With fusion data is so large we don't

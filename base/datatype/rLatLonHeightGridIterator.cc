@@ -12,16 +12,21 @@ LatLonHeightGridIterator::LatLonHeightGridIterator(LatLonHeightGrid& grid, size_
   myLonSpacing = grid.getLonSpacing();
 
   // If endY is 0, default to the full grid height
-  if ((myEndY == 0) || (myEndY > grid.getNumLats())) {
-    myEndY = grid.getNumLats();
+  const size_t numLats = grid.getNumLats();
+
+  if ((myEndY == 0) || (myEndY > numLats)) {
+    myEndY = numLats;
+  }
+  if (myStartY > myEndY) {
+    myStartY = myEndY;
   }
 
-  // Create a cache (saves on /1000 in looping if working in KM)
+  // Create a cache (saves on DataGrid lookup + /1000 in looping if working in KM)
   const size_t numLayers = grid.getNumLayers();
 
   myCachedHeightsKM.resize(numLayers);
   for (size_t z = 0; z < numLayers; ++z) {
-    myCachedHeightsKM[z] = grid.getLayerValue(z) / 1000.0f;
+    myCachedHeightsKM[z] = static_cast<float>(grid.getLayerValue(z)) / 1000.0f;
   }
 }
 
@@ -34,37 +39,44 @@ LatLonHeightGridIterator::setOutputArray(const std::string& key)
 void
 LatLonHeightGridIterator::iterateVoxels(LatLonHeightGridCallback& callback)
 {
-  // const size_t numLats   = myGrid.getNumLats();
   const size_t numLons   = myGrid.getNumLons();
-  const size_t numLayers = myGrid.getNumLayers();
+  const size_t numLayers = myCachedHeightsKM.size();
 
-  LLH nw         = myGrid.getTopLeftLocationAt(0, 0);
-  float startLat = nw.getLatitudeDeg() - (myLatSpacing / 2.0f);
-  float startLon = nw.getLongitudeDeg() + (myLonSpacing / 2.0f);
+  const LLH nw              = myGrid.getTopLeftLocationAt(0, 0);
+  const double latStep      = static_cast<double>(myLatSpacing);
+  const double lonStep      = static_cast<double>(myLonSpacing);
+  const double baseStartLat = nw.getLatitudeDeg() - (latStep * 0.5);
+  const double baseStartLon = nw.getLongitudeDeg() + (lonStep * 0.5);
+
+  std::vector<double> colLonsD(numLons);
+
+  for (size_t x = 0; x < numLons; ++x) {
+    colLonsD[x] = baseStartLon + (static_cast<double>(x) * lonStep);
+  }
 
   callback.handleBeginLoop(this, myGrid);
 
   // Memory-optimal loop: Z -> Y -> X
   for (size_t z = 0; z < numLayers; ++z) {
-    myCurrentLayerIdx = z;
-    // myCurrentHeightKMs = myGrid.getLayerValue(z) / 1000.0f;
-    myCurrentHeightKMs = myCachedHeightsKM[z]; // use cache
+    myCurrentLayerIdx  = z;
+    myCurrentHeightKMs = myCachedHeightsKM[z];
 
-    myCurrentLatDegs = startLat;
-    // for (size_t y = 0; y < numLats; ++y, myCurrentLatDegs -= myLatSpacing) {
-    for (size_t y = myStartY; y < myEndY; ++y, myCurrentLatDegs -= myLatSpacing) {
+    for (size_t y = myStartY; y < myEndY; ++y) {
       myCurrentLatIdx = y;
+      const double rowLatD = baseStartLat - (static_cast<double>(y) * latStep);
+      myCurrentLatDegs = static_cast<float>(rowLatD);
 
-      myCurrentLonDegs = startLon;
-      for (size_t x = 0; x < numLons; ++x, myCurrentLonDegs += myLonSpacing) {
+      for (size_t x = 0; x < numLons; ++x) {
         myCurrentLonIdx = x;
+        const double colLonD = colLonsD[x];
+        myCurrentLonDegs = static_cast<float>(colLonD);
 
         // Project/calculate current terrain for this voxel
         // With the mapping might actually be slower than columns, but
         // if we end up pre mapping it will become quick.
         if (myTerrainProj) {
-          double terrM = myTerrainProj->getValueAtLL(myCurrentLatDegs, myCurrentLonDegs);
-          myCurrentTerrainHeightKMs = Constants::isGood(terrM) ? (terrM / 1000.0f) : 0.0f;
+          const double terrM = myTerrainProj->getValueAtLL(rowLatD, colLonD);
+          myCurrentTerrainHeightKMs = Constants::isGood(terrM) ? static_cast<float>(terrM / 1000.0) : 0.0f;
         } else {
           myCurrentTerrainHeightKMs = 0.0f;
         }
@@ -81,28 +93,37 @@ template <bool IterateUp>
 void
 LatLonHeightGridIterator::iterateColumnsImpl(LatLonHeightGridCallback& callback)
 {
-  // const size_t numLats   = myGrid.getNumLats();
   const size_t numLons   = myGrid.getNumLons();
-  const size_t numLayers = myGrid.getNumLayers();
+  const size_t numLayers = myCachedHeightsKM.size();
 
-  LLH nw         = myGrid.getTopLeftLocationAt(0, 0);
-  float startLat = nw.getLatitudeDeg() - (myLatSpacing / 2.0f);
-  float startLon = nw.getLongitudeDeg() + (myLonSpacing / 2.0f);
+  const LLH nw              = myGrid.getTopLeftLocationAt(0, 0);
+  const double latStep      = static_cast<double>(myLatSpacing);
+  const double lonStep      = static_cast<double>(myLonSpacing);
+  const double baseStartLat = nw.getLatitudeDeg() - (latStep * 0.5);
+  const double baseStartLon = nw.getLongitudeDeg() + (lonStep * 0.5);
+
+  std::vector<double> colLonsD(numLons);
+
+  for (size_t x = 0; x < numLons; ++x) {
+    colLonsD[x] = baseStartLon + (static_cast<double>(x) * lonStep);
+  }
 
   callback.handleBeginLoop(this, myGrid);
 
-  myCurrentLatDegs = startLat;
-  // for (size_t y = 0; y < numLats; ++y, myCurrentLatDegs -= myLatSpacing) {
-  for (size_t y = myStartY; y < myEndY; ++y, myCurrentLatDegs -= myLatSpacing) {
-    myCurrentLatIdx  = y;
-    myCurrentLonDegs = startLon;
-    for (size_t x = 0; x < numLons; ++x, myCurrentLonDegs += myLonSpacing) {
+  for (size_t y = myStartY; y < myEndY; ++y) {
+    myCurrentLatIdx = y;
+    const double rowLatD = baseStartLat - (static_cast<double>(y) * latStep);
+    myCurrentLatDegs = static_cast<float>(rowLatD);
+
+    for (size_t x = 0; x < numLons; ++x) {
       myCurrentLonIdx = x;
+      const double colLonD = colLonsD[x];
+      myCurrentLonDegs = static_cast<float>(colLonD);
 
       // Project/calculate current terrain for this column
       if (myTerrainProj) {
-        double terrM = myTerrainProj->getValueAtLL(myCurrentLatDegs, myCurrentLonDegs);
-        myCurrentTerrainHeightKMs = Constants::isGood(terrM) ? (terrM / 1000.0f) : 0.0f;
+        const double terrM = myTerrainProj->getValueAtLL(rowLatD, colLonD);
+        myCurrentTerrainHeightKMs = Constants::isGood(terrM) ? static_cast<float>(terrM / 1000.0) : 0.0f;
       } else {
         myCurrentTerrainHeightKMs = 0.0f;
       }
@@ -113,13 +134,13 @@ LatLonHeightGridIterator::iterateColumnsImpl(LatLonHeightGridCallback& callback)
       if (IterateUp) {
         for (size_t z = 0; z < numLayers; ++z) {
           myCurrentLayerIdx  = z;
-          myCurrentHeightKMs = myGrid.getLayerValue(z) / 1000.0f;
+          myCurrentHeightKMs = myCachedHeightsKM[z];
           callback.handleVoxel(this);
         }
       } else {
         for (size_t z = numLayers; z-- > 0;) {
           myCurrentLayerIdx  = z;
-          myCurrentHeightKMs = myGrid.getLayerValue(z) / 1000.0f;
+          myCurrentHeightKMs = myCachedHeightsKM[z];
           callback.handleVoxel(this);
         }
       }

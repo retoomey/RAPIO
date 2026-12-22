@@ -22,17 +22,17 @@ public:
     myXs.push_back(x);
     myYs.push_back(y);
     myZs.push_back(z);
-    myValueSize++;
+    myValueSize = myXs.size();
   }
 
   inline void
   addMissing(size_t x, size_t y, size_t z, size_t l)
   {
-    myXMissings.push_back(x);
-    myYMissings.push_back(y);
-    myZMissings.push_back(z);
-    myLMissings.push_back(l);
-    myMissingSize++;
+    myXMissings.push_back(static_cast<short>(x));
+    myYMissings.push_back(static_cast<short>(y));
+    myZMissings.push_back(static_cast<char>(z));
+    myLMissings.push_back(static_cast<short>(l));
+    myMissingSize = myXMissings.size();
   }
 
   virtual bool
@@ -40,7 +40,7 @@ public:
   virtual bool
   writeBlock(FILE * fp) override;
 
-  static size_t BLOCK_LEVEL;
+  static constexpr size_t BLOCK_LEVEL = 2;
   virtual void
   getBlockLevels(std::vector<std::string>& levels) const override;
 

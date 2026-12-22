@@ -23,14 +23,24 @@ class LatLonGrid;
  * uses highly optimized O(1) linear scaling.
  */
 struct LatLonGridMapper : public ArrayMapper {
-  double myInNWLat, myInNWLon, myInLatSpacing, myInLonSpacing;
-  double myOutStartLat, myOutStartLon, myOutLatSpacing, myOutLonSpacing;
+  double myInNWLat       = 0.0;
+  double myInNWLon       = 0.0;
+  double myInLatSpacing  = 0.0;
+  double myInLonSpacing  = 0.0;
+  double myOutStartLat   = 0.0;
+  double myOutStartLon   = 0.0;
+  double myOutLatSpacing = 0.0;
+  double myOutLonSpacing = 0.0;
 
   LatLonGridMapper(const LatLonGrid& source, const LatLonGrid& dest);
 
   void
   map2D_Y(size_t destI_start, size_t count, float * outU) const override
   {
+    if (myInLatSpacing <= 0.0) {
+      for (size_t i = 0; i < count; ++i) { outU[i] = -1.0f; }
+      return;
+    }
     for (size_t i = 0; i < count; ++i) {
       double atLat = myOutStartLat - ((destI_start + i) * myOutLatSpacing);
       outU[i] = static_cast<float>((myInNWLat - atLat) / myInLatSpacing);
@@ -40,6 +50,10 @@ struct LatLonGridMapper : public ArrayMapper {
   void
   map2D_X(size_t destJ_start, size_t count, float * outV) const override
   {
+    if (myInLonSpacing <= 0.0) {
+      for (size_t j = 0; j < count; ++j) { outV[j] = -1.0f; }
+      return;
+    }
     for (size_t j = 0; j < count; ++j) {
       double atLon = myOutStartLon + ((destJ_start + j) * myOutLonSpacing);
       outV[j] = static_cast<float>((atLon - myInNWLon) / myInLonSpacing);
@@ -82,33 +96,33 @@ public:
 protected:
 
   /** Cache current set 2D layer */
-  ArrayFloat2DPtr my2DLayer;
+  ArrayFloat2DPtr my2DLayer = nullptr;
 
-  /** Cache Latitude degrees */
-  float myLatNWDegs;
+  /** Cache top-left (NW) corner Latitude degrees */
+  double myLatNWDegs = 0.0;
 
-  /** Cache Longitude degrees */
-  float myLonNWDegs;
+  /** Cache top-left (NW) corner Longitude degrees */
+  double myLonNWDegs = 0.0;
 
   /** Cache Latitude spacing */
-  float myLatSpacing;
+  float myLatSpacing = 0.0f;
 
-  /** Cache the inverse of Latitude spacing */
-  float myInvLatSpacing;
+  /** Cache the inverse of Latitude spacing in double precision */
+  double myInvLatSpacing = 0.0;
 
   /** Cache Longitude spacing */
-  float myLonSpacing;
+  float myLonSpacing = 0.0f;
 
-  /** Cache the inverse of Longitude spacing */
-  float myInvLonSpacing;
+  /** Cache the inverse of Longitude spacing in double precision */
+  double myInvLonSpacing = 0.0;
 
   /** Cache the longitude width */
-  double myLonWidth;
+  double myLonWidth = 0.0;
 
   /** Cache number of lats */
-  size_t myNumLats;
+  size_t myNumLats = 0;
 
   /** Cache number of lons */
-  size_t myNumLons;
+  size_t myNumLons = 0;
 };
 }

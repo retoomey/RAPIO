@@ -1,6 +1,9 @@
 #include "rLatLonGridProjection.h"
 #include "rLatLonGrid.h"
 
+#include <algorithm>
+#include <cmath>
+
 using namespace rapio;
 using namespace std;
 
@@ -19,98 +22,130 @@ LatLonGridMapper::LatLonGridMapper(const LatLonGrid& source, const LatLonGrid& d
 
 LatLonGridProjection::LatLonGridProjection(const std::string& layer, LatLonGrid * owner) : DataProjection(layer)
 {
-  // Grab everything we need from the LatLonGrid
-  // Note changing LatLonGrid, etc. will invalidate the projection
+  if (owner == nullptr) {
+    return;
+  }
+
+  // Grab everything we need from the LatLonGrid.
+  // Note: changing LatLonGrid dimensions/spacing after this invalidates the projection.
   auto& l = *owner;
 
-  // Weak pointer to layer to use.  We only exist as long as RadialSet is valid
-  my2DLayer = l.getFloat2DPtr(layer);
-  // my2DLayer    = l.getFloat2D(layer.c_str());
+  my2DLayer       = l.getFloat2DPtr(layer);
   myLatNWDegs     = l.myLocation.getLatitudeDeg();
   myLonNWDegs     = l.myLocation.getLongitudeDeg();
   myLatSpacing    = l.myLatSpacing;
   myLonSpacing    = l.myLonSpacing;
   myNumLats       = l.getNumLats();
   myNumLons       = l.getNumLons();
-  myInvLatSpacing = 1.0f / l.myLatSpacing;
-  myInvLonSpacing = 1.0f / l.myLonSpacing;
-  myLonWidth      = myLonSpacing * myNumLons;
+  myInvLatSpacing = (myLatSpacing > 0.0f) ? (1.0 / static_cast<double>(myLatSpacing)) : 0.0;
+  myInvLonSpacing = (myLonSpacing > 0.0f) ? (1.0 / static_cast<double>(myLonSpacing)) : 0.0;
+  myLonWidth      = static_cast<double>(myLonSpacing) * static_cast<double>(myNumLons);
 }
 
 double
 LatLonGridProjection::getValueAtLL(double latDegs, double lonDegs)
 {
-  // Map tiles pass in -180 to 180 normalized.  And our grid might
-  // be somethings like -200 to 100. We want to make sure that 179
-  // maps to the -181 to fall into the range of our data.
-  // -180                                             180   (360 degrees)
-  //
-
-  // FIXME: This code now matches the array algorithm,
-  // nearest. We could possibly merge that API
-  // Try to do this quick and efficient, called a LOT
-  // Slower: const double xd = (myLatNWDegs - latDegs) / myLatSpacing;
-  // Slower: const int x     = std::round(xd);
-  const double xd = (myLatNWDegs - latDegs) * myInvLatSpacing; // * faster than /
-  const int x     = static_cast<int>(xd + 0.5);
-
-  if ((x < 0) || (x >= static_cast<int>(myNumLats))) {
+  if (!my2DLayer || (myInvLatSpacing <= 0.0) || (myInvLonSpacing <= 0.0)) {
     return Constants::DataUnavailable;
   }
 
-  // Try to wrap reasonably.
-  if (lonDegs < myLonNWDegs) {
-    lonDegs += 360;
-  } else if (lonDegs > (myLonNWDegs + myLonSpacing * myNumLons)) {
-    lonDegs -= 360; // < -180 web wrap forward.
-  }
-  // const double yd = (lonDegs - myLonNWDegs) / myLonSpacing;
-  // const int y     = std::round(yd);
-  const double yd = (lonDegs - myLonNWDegs) * myInvLonSpacing; // * faster than /
-  const int y     = static_cast<int>(yd + 0.5);
+  const auto * shape   = my2DLayer->shape();
+  const size_t numLats = std::min(myNumLats, shape[0]);
+  const size_t numLons = std::min(myNumLons, shape[1]);
 
-  if ((y < 0) || (y >= static_cast<int>(myNumLons))) {
+  if ((numLats == 0) || (numLons == 0)) {
     return Constants::DataUnavailable;
   }
-  return (*my2DLayer)[size_t(x)][size_t(y)];
+
+  // myLatNWDegs / myLonNWDegs is the outer top-left (NW) corner of the grid box.
+  // Cell (i, j) spans [i, i + 1) x [j, j + 1) with its center at (i + 0.5, j + 0.5),
+  // so floor truncation maps every point inside cell (i, j)'s box to (i, j).
+  // Checking !(xd >= 0.0) rejects negatives, NaN, and -Inf before casting to size_t.
+  const double xd = (myLatNWDegs - latDegs) * myInvLatSpacing;
+
+  if (!(xd >= 0.0) || (xd >= static_cast<double>(numLats))) {
+    return Constants::DataUnavailable;
+  }
+  const size_t x = static_cast<size_t>(xd);
+
+  // Wrap longitudes into [0, 360) relative to myLonNWDegs so normalized [-180, 180]
+  // queries hit grids crossing +/-180 (e.g. nwLon = -200 queried at +179 -> deltaLon = +19).
+  double deltaLon = lonDegs - myLonNWDegs;
+
+  if (deltaLon < 0.0) {
+    deltaLon += 360.0;
+  } else if ((deltaLon >= 360.0) || (deltaLon > myLonWidth)) {
+    deltaLon -= 360.0;
+  }
+
+  const double yd = deltaLon * myInvLonSpacing;
+
+  if (!(yd >= 0.0) || (yd >= static_cast<double>(numLons))) {
+    return Constants::DataUnavailable;
+  }
+  const size_t y = static_cast<size_t>(yd);
+
+  return (*my2DLayer)[x][y];
 } // LatLonGridProjection::getValueAtLL
 
 void
 LatLonGridProjection::getValuesAtLL(const double * lats, const double * lons, float * out, size_t count)
 {
+  if ((out == nullptr) || (count == 0)) {
+    return;
+  }
+
+  if (!my2DLayer || (lats == nullptr) || (lons == nullptr) ||
+    (myInvLatSpacing <= 0.0) || (myInvLonSpacing <= 0.0))
+  {
+    std::fill_n(out, count, Constants::DataUnavailable);
+    return;
+  }
+
+  const auto * shape   = my2DLayer->shape();
+  const size_t numLats = std::min(myNumLats, shape[0]);
+  const size_t numLons = std::min(myNumLons, shape[1]);
+  const size_t stride  = shape[1];
+
+  if ((numLats == 0) || (numLons == 0)) {
+    std::fill_n(out, count, Constants::DataUnavailable);
+    return;
+  }
+
   // Grab the raw, contiguous memory pointer from boost::multi_array
   const float * rawData = my2DLayer->data();
 
   // Cache these locally to help the compiler vectorize
-  const double nwLat  = myLatNWDegs;
-  const double nwLon  = myLonNWDegs;
-  const double invLat = myInvLatSpacing;
-  const double invLon = myInvLonSpacing;
-  const double lonW   = myLonWidth;
-  const int maxLat    = static_cast<int>(myNumLats);
-  const int maxLon    = static_cast<int>(myNumLons);
+  const double nwLat   = myLatNWDegs;
+  const double nwLon   = myLonNWDegs;
+  const double invLat  = myInvLatSpacing;
+  const double invLon  = myInvLonSpacing;
+  const double lonW    = myLonWidth;
+  const double maxLatD = static_cast<double>(numLats);
+  const double maxLonD = static_cast<double>(numLons);
 
   for (size_t i = 0; i < count; ++i) {
     const double xd = (nwLat - lats[i]) * invLat;
-    const int x     = static_cast<int>(xd + 0.5);
 
-    if ((x < 0) || (x >= maxLat)) {
+    if (!(xd >= 0.0) || (xd >= maxLatD)) {
       out[i] = Constants::DataUnavailable;
       continue;
     }
+    const size_t x = static_cast<size_t>(xd);
 
-    // Cleaned up, branch-minimized longitude wrap
     double deltaLon = lons[i] - nwLon;
-    if (deltaLon < 0.0) { deltaLon += 360.0; } else if (deltaLon > lonW) { deltaLon -= 360.0; }
+    if (deltaLon < 0.0) {
+      deltaLon += 360.0;
+    } else if ((deltaLon >= 360.0) || (deltaLon > lonW)) {
+      deltaLon -= 360.0;
+    }
 
     const double yd = deltaLon * invLon;
-    const int y     = static_cast<int>(yd + 0.5);
 
-    if ((y < 0) || (y >= maxLon)) {
+    if (!(yd >= 0.0) || (yd >= maxLonD)) {
       out[i] = Constants::DataUnavailable;
     } else {
-      // 1D flat array lookup is significantly faster than [][]
-      out[i] = rawData[x * maxLon + y];
+      out[i] = rawData[x * stride + static_cast<size_t>(yd)];
     }
   }
 } // LatLonGridProjection::getValuesAtLL
@@ -119,9 +154,13 @@ bool
 LatLonGridProjection::LLCoverageCenterDegree(const float degreeOut, const size_t numRows, const size_t numCols,
   float& topDegs, float& leftDegs, float& deltaLatDegs, float& deltaLonDegs)
 {
+  if ((numRows == 0) || (numCols == 0)) {
+    return false;
+  }
+
   // location is the top left, find the absolute center (for x, y > 0)
-  const auto lonc = myLonNWDegs + (myLonSpacing * myNumLons * 0.5);
-  const auto latc = myLatNWDegs - (myLatSpacing * myNumLats * 0.5);
+  const float lonc = static_cast<float>(myLonNWDegs + (static_cast<double>(myLonSpacing) * myNumLons * 0.5));
+  const float latc = static_cast<float>(myLatNWDegs - (static_cast<double>(myLatSpacing) * myNumLats * 0.5));
 
   Project::createLatLonGrid(latc, lonc, degreeOut, numRows, numCols, topDegs, leftDegs, deltaLatDegs, deltaLonDegs);
   return true;
@@ -133,8 +172,8 @@ LatLonGridProjection::LLCoverageFull(size_t& numRows, size_t& numCols,
 {
   numRows      = myNumLats;
   numCols      = myNumLons;
-  topDegs      = myLatNWDegs;
-  leftDegs     = myLonNWDegs;
+  topDegs      = static_cast<float>(myLatNWDegs);
+  leftDegs     = static_cast<float>(myLonNWDegs);
   deltaLatDegs = -myLatSpacing;
   deltaLonDegs = myLonSpacing;
   return true;
@@ -146,36 +185,24 @@ LatLonGridProjection::LLCoverageTile(
   const float centerLatDegs, const float centerLonDegs,
   float& topDegs, float& leftDegs, float& deltaLatDegs, float& deltaLonDegs)
 {
+  if ((numRows == 0) || (numCols == 0)) {
+    return false;
+  }
+
   // Zoom level is based on the earth size
   // https://wiki.openstreetmap.org/wiki/Zoom_levels
-  // Open street map uses earth radius of 6372.7982 km
+  const double degWidth  = 360.0 / std::pow(2.0, static_cast<double>(zoomLevel));
+  const double degreeOut = degWidth * 0.5;
 
-  // Use half degree calculation as the 'degreeout'
-  // Ok this should be correct even for spherical mercator..since the east-west
-  // matches geodetic.  North-south is where the stretching is.
-  const double degWidth  = 360.0 / pow(2, zoomLevel); // lol I wrote 2 ^ zoomlevel which is not c++
-  const double halfDeg   = degWidth * 0.5;
-  const double degreeOut = halfDeg;
+  const double lon = centerLonDegs;
 
-  //  Project::createLatLonGrid(centerLatDegs, centerLonDegs, degreeOut, numRows, numCols, topDegs, leftDegs, deltaLatDegs,
-  //    deltaLonDegs);
-  auto lon = centerLonDegs;
+  leftDegs = static_cast<float>(lon - degreeOut);
+  const double rightDegs = lon + degreeOut;
+  const double width     = rightDegs - leftDegs;
 
-  // These 'should' project back to x1/x2
-  leftDegs = lon - degreeOut;
-  auto rightDegs = lon + degreeOut;
-
-  // All these are meaningless I think...we need to project left and
-  // right to X, then use _that_ width I think
-  auto width = rightDegs - leftDegs;
-
-  deltaLonDegs = width / numCols;
-
-  // To keep aspect ratio per cell, use deltaLon to back calculate
+  deltaLonDegs = static_cast<float>(width / static_cast<double>(numCols));
   deltaLatDegs = -deltaLonDegs; // keep the same square per pixel
-  auto lat = centerLatDegs;
 
-  topDegs = lat - (deltaLatDegs * numRows * 0.5);
-
+  topDegs = static_cast<float>(centerLatDegs - (static_cast<double>(deltaLatDegs) * numRows * 0.5));
   return true;
 } // LatLonGridProjection::LLCoverageTile
