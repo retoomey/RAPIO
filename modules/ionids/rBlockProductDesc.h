@@ -156,23 +156,23 @@ public:
 
   /** Decode method 3 */
   void
-  decodeMethod3(std::vector<float>& a, int min, int delta, int num_data_level) const;
+  decodeMethod3(std::vector<float>& a, float min, float delta, int num_data_level) const;
 
   /** Decode method 4 */
   void
-  decodeMethod4(std::vector<float>& a, int min, int delta, int num_data_level) const;
+  decodeMethod4(std::vector<float>& a, float min, float delta, int num_data_level) const;
 
   /** Decode method 5 */
   void
-  decodeMethod5(std::vector<float>& a, int min, int delta, int num_data_level) const;
+  decodeMethod5(std::vector<float>& a, float min, float delta, int num_data_level) const;
 
   /** Decode method 6 */
   void
-  decodeMethod6(std::vector<float>& a, int min, int delta, int num_data_level) const;
+  decodeMethod6(std::vector<float>& a, float min, float delta, int num_data_level) const;
 
   /** Decode method 7 */
   void
-  decodeMethod7(std::vector<float>& a, int min, int delta, int num_data_level) const;
+  decodeMethod7(std::vector<float>& a, float min, float delta, int num_data_level) const;
 
   /** Helper function used only by DecodeThresholds() */
   float

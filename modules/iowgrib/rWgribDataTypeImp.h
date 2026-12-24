@@ -107,6 +107,10 @@ public:
     myMessages.push_back(m);
   }
 
+  /** Parse catalog lines into myMessages */
+  bool
+  parseCatalogLines(const std::vector<std::string>& lines, size_t expectedCount);
+
   /** Read the catalog if needed */
   void
   readCatalog();
@@ -124,8 +128,10 @@ public:
   size_t
   getFieldCount(size_t messageNumber)
   {
-    // No checks.  Could add
-    return (myMessages[messageNumber - 1].myFields.size());
+    if ((messageNumber == 0) || (messageNumber > myMessages.size())) {
+      return 0;
+    }
+    return myMessages[messageNumber - 1].myFields.size();
   }
 
   /** Release catalog information */

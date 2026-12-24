@@ -255,74 +255,85 @@ BlockProductDesc::decodeMethod2(std::vector<float>& a) const
 } // BlockProductDesc::decodeMethod2
 
 void
-BlockProductDesc::decodeMethod3(std::vector<float>& a, int min, int delta, int num_data_level) const
+BlockProductDesc::decodeMethod3(std::vector<float>& a, float min, float delta, int num_data_level) const
 {
   fLogInfo("Threshold decode method 3.");
   // Original product 32, 94, 153, 180, 182, 186
   a.push_back(Constants::MissingData); // below threshold
   a.push_back(Constants::MissingData); // missing
 
-  float val = min;
-
-  for (int i = 0; i < num_data_level; ++i) {
-    a.push_back(val);
-    val += delta;
+  if (num_data_level > 0) {
+    const double base = static_cast<double>(min);
+    const double step = static_cast<double>(delta);
+    for (int i = 0; i < num_data_level; ++i) {
+      a.push_back(static_cast<float>(base + step * i));
+    }
   }
 }
 
 void
-BlockProductDesc::decodeMethod4(std::vector<float>& a, int min, int delta, int num_data_level) const
+BlockProductDesc::decodeMethod4(std::vector<float>& a, float min, float delta, int num_data_level) const
 {
   fLogInfo("Threshold decode method 4.");
   // Original product 93, 99, 154
   a.push_back(Constants::MissingData); // below threshold
   a.push_back(Constants::RangeFolded); // range folded  (only difference from method2)
 
-  float val = min;
-
-  for (int i = 0; i < num_data_level; ++i) {
-    a.push_back(val);
-    val += delta;
+  if (num_data_level > 0) {
+    const double base = static_cast<double>(min);
+    const double step = static_cast<double>(delta);
+    for (int i = 0; i < num_data_level; ++i) {
+      a.push_back(static_cast<float>(base + step * i));
+    }
   }
 }
 
 void
-BlockProductDesc::decodeMethod5(std::vector<float>& a, int min, int delta, int num_data_level) const
+BlockProductDesc::decodeMethod5(std::vector<float>& a, float min, float delta, int num_data_level) const
 {
   fLogInfo("Threshold decode method 5.");
   // Original product 155
   a.push_back(Constants::MissingData); // below threshold
   a.push_back(Constants::RangeFolded); // range folded
 
-  a.resize(129 + num_data_level); // 129 is the first bin for this product
-  float val = min;
-
-  for (int i = 0; i < num_data_level; ++i) {
-    a[ 129 + i ] = val;
-    val += delta;
+  if (num_data_level > 0) {
+    a.resize(129 + static_cast<size_t>(num_data_level)); // 129 is the first bin for this product
+    const double base = static_cast<double>(min);
+    const double step = static_cast<double>(delta);
+    for (int i = 0; i < num_data_level; ++i) {
+      a[129 + static_cast<size_t>(i)] = static_cast<float>(base + step * i);
+    }
   }
 }
 
 void
-BlockProductDesc::decodeMethod6(std::vector<float>& a, int min, int delta, int num_data_level) const
+BlockProductDesc::decodeMethod6(std::vector<float>& a, float min, float delta, int num_data_level) const
 {
   fLogInfo("Threshold decode method 6.");
   // Original product 33
   a.push_back(Constants::MissingData);
-  for (int i = 0; i < num_data_level; i++) {
-    a.push_back(min + delta * i * 250.0 / num_data_level);
+  if (num_data_level > 0) {
+    const double base = static_cast<double>(min);
+    const double step = static_cast<double>(delta);
+    for (int i = 0; i < num_data_level; i++) {
+      a.push_back(static_cast<float>(base + step * i * 250.0 / num_data_level));
+    }
   }
   a.push_back(Constants::MissingData);
 }
 
 void
-BlockProductDesc::decodeMethod7(std::vector<float>& a, int min, int delta, int num_data_level) const
+BlockProductDesc::decodeMethod7(std::vector<float>& a, float min, float delta, int num_data_level) const
 {
   fLogInfo("Threshold decode method 7.");
   // Original product 81
   a.push_back(Constants::MissingData);
-  for (int i = 0; i < num_data_level; i++) {
-    a.push_back(min + delta * i * 256.0 / num_data_level);
+  if (num_data_level > 0) {
+    const double base = static_cast<double>(min);
+    const double step = static_cast<double>(delta);
+    for (int i = 0; i < num_data_level; i++) {
+      a.push_back(static_cast<float>(base + step * i * 256.0 / num_data_level));
+    }
   }
   a.push_back(Constants::MissingData);
 }
@@ -345,9 +356,9 @@ BlockProductDesc:: getDecodedThresholds(std::vector<float>& a) const
   int decode        = info.getDecode();
   auto minValue     = info.getMin();
   auto increase     = info.getIncrease();
-  const float min   = (minValue != -1) ? (float) myDataThresholds[0] / minValue : 0;
-  const float delta = (minValue != -1) ? (float) myDataThresholds[1] / increase : 0;
-  const int levels  = (minValue != -1) ? myDataThresholds[2] : 0;
+  const float min   = (minValue > 0) ? (static_cast<float>(myDataThresholds[0]) / minValue) : 0.0f;
+  const float delta = (increase > 0) ? (static_cast<float>(myDataThresholds[1]) / increase) : 0.0f;
+  const int levels  = (minValue > 0) ? static_cast<int>(myDataThresholds[2]) : 0;
 
   fLogSevere("Min, delta, levels {}, {}, {}", min, delta, levels);
   switch (decode) {

@@ -141,3 +141,30 @@ target_link_libraries(rapiowgrib PRIVATE
 install(TARGETS rapiowgrib
   DESTINATION ${RAPIO_INSTALL_LIB}
 )
+
+if(RAPIO_BUILD_TESTS)
+  if(NOT TARGET Boost::unit_test_framework)
+    find_package(Boost 1.66 REQUIRED COMPONENTS unit_test_framework)
+  endif()
+
+  add_executable(rTestWgrib
+    rTestWgrib.cc
+  )
+
+  target_include_directories(rTestWgrib PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}
+    ${CMAKE_SOURCE_DIR}/tests
+    "${CMAKE_INSTALL_PREFIX}/${CMAKE_INSTALL_INCLUDEDIR}"
+  )
+
+  target_link_libraries(rTestWgrib PRIVATE
+    Boost::unit_test_framework
+    rapio
+    rapiowgrib
+  )
+
+  addRAPIOTest(rTestWgrib
+    COMMAND rTestWgrib --log_level=test_suite
+    WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+  )
+endif()

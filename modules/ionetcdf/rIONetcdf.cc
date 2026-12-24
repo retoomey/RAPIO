@@ -964,16 +964,21 @@ IONetcdf::getAttributes(int ncid, int varid, std::shared_ptr<DataAttributeList> 
           break;
           case NC_DOUBLE: {
             double aDouble;
-            if (getAtt(ncid, attname, &aDouble) == NC_NOERR) {
+            if (getAtt(ncid, attname, &aDouble, varid) == NC_NOERR) {
               list->put<double>(outattname, aDouble);
             }
           }
           break;
           case NC_STRING: {
-            char * aString = nullptr;
-            if (nc_get_att_string(ncid, varid, name_in, &aString) == NC_NOERR) {
-              list->put<std::string>(outattname, std::string(aString ? aString : ""));
-              nc_free_string(1, &aString);
+            if (lenp == 1) {
+              char * aString = nullptr;
+              if (nc_get_att_string(ncid, varid, name_in, &aString) == NC_NOERR) {
+                list->put<std::string>(outattname, std::string(aString ? aString : ""));
+                nc_free_string(1, &aString);
+              }
+            } else if (lenp > 1) {
+              fLogSevere("Ignoring multi-element NC_STRING attribute '{}' (len={}).",
+                name_in, lenp);
             }
           }
           break;

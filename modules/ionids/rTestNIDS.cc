@@ -1076,4 +1076,104 @@ BOOST_AUTO_TEST_CASE(TestNIDSNullProductRadialSetDecoding)
   }
 }
 
+BOOST_AUTO_TEST_CASE(TestNIDSDigitalThresholdDecoding)
+{
+  // Product 94 (decode=3, min=10, increase=10): -32.0 dBZ, step 0.5 dBZ, 254 levels
+  {
+    BlockProductDesc desc;
+    desc.setProductCode(94);
+    desc.myDataThresholds[0] = -320;
+    desc.myDataThresholds[1] = 5;
+    desc.myDataThresholds[2] = 254;
+    std::vector<float> t;
+    desc.getDecodedThresholds(t);
+    BOOST_REQUIRE_EQUAL(t.size(), 256u);
+    BOOST_CHECK_EQUAL(t[0], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_EQUAL(t[1], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_CLOSE(t[2], -32.0f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[3], -31.5f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[4], -31.0f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[255], 94.5f, 1e-3f);
+  }
+
+  // Product 99 (decode=4, min=10, increase=10): -63.5 m/s, step 0.5 m/s, 254 levels
+  {
+    BlockProductDesc desc;
+    desc.setProductCode(99);
+    desc.myDataThresholds[0] = -635;
+    desc.myDataThresholds[1] = 5;
+    desc.myDataThresholds[2] = 254;
+    std::vector<float> t;
+    desc.getDecodedThresholds(t);
+    BOOST_REQUIRE_EQUAL(t.size(), 256u);
+    BOOST_CHECK_EQUAL(t[0], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_EQUAL(t[1], static_cast<float>(Constants::RangeFolded));
+    BOOST_CHECK_CLOSE(t[2], -63.5f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[3], -63.0f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[255], 63.0f, 1e-3f);
+  }
+
+  // Product 155 (decode=5, min=10, increase=10): 0.0 m/s, step 0.5 m/s, 20 levels starting at bin 129
+  {
+    BlockProductDesc desc;
+    desc.setProductCode(155);
+    desc.myDataThresholds[0] = 0;
+    desc.myDataThresholds[1] = 5;
+    desc.myDataThresholds[2] = 20;
+    std::vector<float> t;
+    desc.getDecodedThresholds(t);
+    BOOST_REQUIRE_EQUAL(t.size(), 149u);
+    BOOST_CHECK_EQUAL(t[0], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_EQUAL(t[1], static_cast<float>(Constants::RangeFolded));
+    BOOST_CHECK_SMALL(t[129], 1e-4f);
+    BOOST_CHECK_CLOSE(t[130], 0.5f, 1e-3f);
+    BOOST_CHECK_CLOSE(t[148], 9.5f, 1e-3f);
+  }
+
+  // Product 33 (decode=6, min=1000, increase=10): -0.5, delta 0.5, 250 levels
+  {
+    BlockProductDesc desc;
+    desc.setProductCode(33);
+    desc.myDataThresholds[0] = -500;
+    desc.myDataThresholds[1] = 5;
+    desc.myDataThresholds[2] = 250;
+    std::vector<float> t;
+    desc.getDecodedThresholds(t);
+    BOOST_REQUIRE_EQUAL(t.size(), 252u);
+    BOOST_CHECK_EQUAL(t[0], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_CLOSE(t[1], -0.5f, 1e-3f);
+    BOOST_CHECK_SMALL(t[2], 1e-4f);
+    BOOST_CHECK_CLOSE(t[250], 124.0f, 1e-3f);
+    BOOST_CHECK_EQUAL(t[251], static_cast<float>(Constants::MissingData));
+  }
+
+  // Product 81 (decode=7, min=10, increase=1000): -6.1, delta 0.125, 254 levels
+  {
+    BlockProductDesc desc;
+    desc.setProductCode(81);
+    desc.myDataThresholds[0] = -61;
+    desc.myDataThresholds[1] = 125;
+    desc.myDataThresholds[2] = 254;
+    std::vector<float> t;
+    desc.getDecodedThresholds(t);
+    BOOST_REQUIRE_EQUAL(t.size(), 256u);
+    BOOST_CHECK_EQUAL(t[0], static_cast<float>(Constants::MissingData));
+    BOOST_CHECK_CLOSE(t[1], -6.1f, 1e-3f);
+    const float expectedBin2 = static_cast<float>(-6.1 + 0.125 * 256.0 / 254.0);
+    BOOST_CHECK_CLOSE(t[2], expectedBin2, 1e-3f);
+    BOOST_CHECK_EQUAL(t[255], static_cast<float>(Constants::MissingData));
+  }
+
+  // Edge case: num_data_level == 0 on products 155, 33, 81 must not divide by zero or crash
+  for (short prod : { short(155), short(33), short(81) }) {
+    BlockProductDesc desc;
+    desc.setProductCode(prod);
+    desc.myDataThresholds[0] = 10;
+    desc.myDataThresholds[1] = 5;
+    desc.myDataThresholds[2] = 0;
+    std::vector<float> t;
+    BOOST_CHECK_NO_THROW(desc.getDecodedThresholds(t));
+  }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

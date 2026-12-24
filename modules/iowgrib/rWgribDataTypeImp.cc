@@ -10,6 +10,7 @@
 
 #include <filesystem>
 #include <fstream>
+#include <limits>
 
 // Cache includes
 #include "rStrings.h"
@@ -38,11 +39,31 @@ GribCatalogCache::processLine(const std::string& line, GribCatalogCache::Field& 
     // Handle the message field.. (105.1) [0]
     std::vector<std::string> message;
     Strings::split(out[0], '.', &message);
-    if (message.size() > 0) {
+    if (((message.size() == 1) || (message.size() == 2)) && !message[0].empty()) {
       // We assume message ordering (might bite us later)
-      auto messageNumber = std::stoull(message[0]);
-      f.number  = (message.size() > 1) ? std::stoull(message[1]) : 1;
-      atMessage = messageNumber;
+      size_t pos = 0;
+      const long long msgNum = std::stoll(message[0], &pos);
+      if ((pos != message[0].size()) || (msgNum < 1) || (msgNum > std::numeric_limits<int>::max())) {
+        fLogSevere("Invalid GRIB message number in '{}'", line);
+        return false;
+      }
+
+      long long fieldNum = 1;
+      if (message.size() == 2) {
+        if (message[1].empty()) {
+          fLogSevere("Empty GRIB field number in '{}'", line);
+          return false;
+        }
+        pos = 0;
+        fieldNum = std::stoll(message[1], &pos);
+        if ((pos != message[1].size()) || (fieldNum < 1)) {
+          fLogSevere("Invalid GRIB field number in '{}'", line);
+          return false;
+        }
+      }
+
+      f.number  = static_cast<size_t>(fieldNum);
+      atMessage = static_cast<int>(msgNum);
     } else {
       fLogSevere("Parse Line is '{}'", line);
       fLogSevere("Tried to split '{}' and failed.", out[0]);
@@ -50,7 +71,19 @@ GribCatalogCache::processLine(const std::string& line, GribCatalogCache::Field& 
     }
 
     // Handle the offset field.. (3102971) [1]
-    offset = std::stol(out[1]); // can throw
+    if (out[1].empty()) {
+      fLogSevere("Empty GRIB offset in '{}'", line);
+      atMessage = -1;
+      return false;
+    }
+    size_t pos = 0;
+    const long long off = std::stoll(out[1], &pos); // can throw
+    if ((pos != out[1].size()) || (off < 0)) {
+      fLogSevere("Invalid GRIB offset in '{}'", line);
+      atMessage = -1;
+      return false;
+    }
+    offset = static_cast<size_t>(off);
 
     // FIXME: Issue here is that wgrib2 seems to have many versions of this
     // in the field (see wgrib2/Sec1.c) So for now, we'll just store the
@@ -87,6 +120,60 @@ GribCatalogCache::processLine(const std::string& line, GribCatalogCache::Field& 
   return true;
 } // GribCatalogCache::processLine
 
+bool
+GribCatalogCache::parseCatalogLines(const std::vector<std::string>& lines, size_t expectedCount)
+{
+  myMessages.clear();
+
+  bool success = true;
+  Field buffer;
+  size_t count = 0;
+  size_t offset = 0;
+  int atMessage = 1; // Parser found message
+
+  for (const auto& l : lines) {
+    // Read next field. Any error we assume catalog or wgrib2 bad
+    if (!processLine(l, buffer, offset, atMessage) || (atMessage <= 0) || (buffer.number == 0)) {
+      success = false;
+      continue; // try to recover from any bad lines in stream
+    }
+
+    // On first field, add a new message
+    if (buffer.number == 1) {
+      if (static_cast<size_t>(atMessage) != (myMessages.size() + 1)) {
+        fLogSevere("Mismatched message number {}, expected {}", atMessage, myMessages.size() + 1);
+        success = false;
+        break;
+      }
+      myMessages.emplace_back();
+    }
+
+    if (!myMessages.empty() && (myMessages.size() == static_cast<size_t>(atMessage))) {
+      // Add field to the latest message
+      myMessages.back().offset = offset;
+      myMessages.back().addField(buffer);
+      count++;
+    } else {
+      fLogSevere("Mismatched message number {}, expected {}", atMessage, myMessages.size());
+      success = false;
+      break;
+    }
+  }
+
+  // Our parser should match the wgrib2 count
+  if (expectedCount != count) {
+    fLogSevere("Mismatch wgrib2 count vs c {}, {}", count, expectedCount);
+    success = false;
+  }
+
+  if (!success) {
+    fLogSevere("Error trying to read/parse catalog information");
+  }
+
+  myLoaded = true;
+  return success;
+} // GribCatalogCache::parseCatalogLines
+
 void
 GribCatalogCache::readCatalog()
 {
@@ -97,51 +184,7 @@ GribCatalogCache::readCatalog()
   auto v = action->execute(false);
   auto c = action->getMatchCount();
 
-  bool success = true;
-  Field buffer;
-  size_t count = 0;
-  size_t offset;
-
-  int atMessage = 1; // Parser found message
-
-  for (auto& l:v) {
-    // Read next field.  Any error we assume catalog or wgrib2 bad
-    auto f = processLine(l, buffer, offset, atMessage);
-    if (!f) {
-      success = false;
-      continue; // try to recover from any bad lines in stream
-    }
-
-    // On first field, add a new message
-    if (buffer.number == 1) {
-      Message m;
-      myMessages.push_back(m);
-    }
-
-    if (myMessages.size() == static_cast<size_t>(atMessage)) {
-      // Add field to the latest message
-      myMessages[myMessages.size() - 1].offset = offset;
-      myMessages[myMessages.size() - 1].addField(buffer);
-    } else {
-      fLogSevere("Mismatched message number {}, expected {}", atMessage, myMessages.size());
-      break; // what to do?
-    }
-    count++;
-  }
-
-  // Our parser should match the wgrib2 count
-  if (c != count) {
-    fLogSevere("Mismatch wgrib2 count vs c {}, {}", count, c);
-    success = false;
-  }
-
-  if (!success) {
-    fLogSevere("Error trying to read/parse catalog information");
-  }
-
-  //  fLogInfo("Catalog matched: {} items", c);
-
-  myLoaded = true;
+  parseCatalogLines(v, c);
 } // GribCatalogCache::readCatalog
 
 size_t
