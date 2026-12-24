@@ -171,9 +171,7 @@ VIL::processOptions(RAPIOOptions& o)
 void
 VIL::firstDataSetup()
 {
-  static bool setup = false;
-
-  if (setup) { return; }
+  if (myWeightsInitialized) { return; }
 
   fLogInfo("Precalculating VIL weight table");
   // Precreate the vil weights.  Saves a little time on each volume
@@ -186,7 +184,7 @@ VIL::firstDataSetup()
     myVilWeights[i] = pow(zval, puissance);
   }
 
-  setup = true;
+  myWeightsInitialized = true;
 } // VIL::firstDataSetup
 
 void

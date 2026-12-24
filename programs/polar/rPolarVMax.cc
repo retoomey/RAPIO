@@ -68,11 +68,15 @@ public:
     } // handleGate
   };
 
+  if (!myElevationVolume) { return; }
+
   auto& tilts = myElevationVolume->getVolume();
 
   if (tilts.size() < 1) { return; }
 
   auto base = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[0]);
+
+  if (!base) { return; }
   auto set  = createOutputRadialSet(
     useTime,
     useElevDegs,

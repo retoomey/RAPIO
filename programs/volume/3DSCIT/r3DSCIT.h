@@ -33,6 +33,10 @@ public:
   virtual IterateMode
   getIterateMode() const override { return IterateMode::Voxels; }
 
+  /** Whole-grid 4-connected clustering and DataTable::addRow() in handleEndLoop require serial execution. */
+  virtual bool
+  supportsParallelRowChunks() const override { return false; }
+
   /** Create the per-volume callback that performs SCIT clustering. */
   virtual std::unique_ptr<LatLonHeightGridCallback>
   createCallback() override;

@@ -68,6 +68,10 @@ public:
   virtual IterateMode
   getIterateMode() const override { return IterateMode::ColumnsUp; }
 
+  /** Safe to execute concurrently across disjoint Y-row chunks (ColumnsDown or ColumnsUp). */
+  virtual bool
+  supportsParallelRowChunks() const override { return true; }
+
   virtual void
   checkOutputGrids(std::shared_ptr<LatLonHeightGrid> input) override;
   virtual std::unique_ptr<LatLonHeightGridCallback>
@@ -102,6 +106,7 @@ protected:
 
   std::vector<HeightSpec> myHeightSpecs;
   std::vector<LayerGroupConfig> myLayerGroups;
+  std::vector<float> myLayerHeightsM;
   std::string myCurrentInputTypeName;
   std::string myConfigFile;
 };

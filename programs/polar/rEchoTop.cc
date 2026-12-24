@@ -274,11 +274,15 @@ EchoTop::processVolume(const Time& useTime, float /*useElevDegs*/, const std::st
 void
 EchoTop::VerticalColumnCoverage(const Time& useTime, float useElevDegs, const std::string& useSubtype)
 {
+  if (!myElevationVolume) { return; }
+
   auto& tilts = myElevationVolume->getVolume();
 
   if (tilts.size() < 1) { return; }
 
   auto base = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[0]);
+
+  if (!base) { return; }
   auto set  = createOutputRadialSet(
     useTime,
     useElevDegs,
@@ -304,11 +308,15 @@ EchoTop::VerticalColumnCoverage(const Time& useTime, float useElevDegs, const st
 void
 EchoTop::Traditional(const Time& useTime, float useElevDegs, const std::string& useSubtype)
 {
+  if (!myElevationVolume) { return; }
+
   auto& tilts = myElevationVolume->getVolume();
 
   if (tilts.size() < 1) { return; }
 
   auto base = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[0]);
+
+  if (!base) { return; }
   auto set  = createOutputRadialSet(
     useTime,
     useElevDegs,
@@ -334,11 +342,15 @@ EchoTop::Traditional(const Time& useTime, float useElevDegs, const std::string& 
 void
 EchoTop::Interpolated(const Time& useTime, float useElevDegs, const std::string& useSubtype)
 {
+  if (!myElevationVolume) { return; }
+
   auto& tilts = myElevationVolume->getVolume();
 
   if (tilts.size() < 1) { return; }
 
   auto base = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[0]);
+
+  if (!base) { return; }
   auto set  = createOutputRadialSet(
     useTime,
     useElevDegs,

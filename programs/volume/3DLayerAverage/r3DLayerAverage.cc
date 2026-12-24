@@ -640,6 +640,12 @@ LayerAverageAlg::checkOutputGrids(std::shared_ptr<LatLonHeightGrid> input)
 {
   const Time forTime = input->getTime();
 
+  const size_t numLayers = input->getNumLayers();
+  myLayerHeightsM.resize(numLayers);
+  for (size_t k = 0; k < numLayers; ++k) {
+    myLayerHeightsM[k] = static_cast<float>(input->getLayerValue(k));
+  }
+
   myCurrentInputTypeName = input->getTypeName();
   const bool coverageChanged = checkCoverageChange(input);
   const auto coverage        = input->getLLCoverageArea();
@@ -690,21 +696,29 @@ public:
 
   LayerAverageCallback(
     std::vector<ResolvedHeight> heights,
-    std::vector<ActiveOp>       ops)
+    std::vector<ActiveOp>       ops,
+    std::vector<float>          hLevelsM = {})
     : myResolvedHeights(std::move(heights)),
-    myOps(std::move(ops)){ }
+    myOps(std::move(ops)),
+    myHLevelsM(std::move(hLevelsM)),
+    myColValues(myHLevelsM.size(), Constants::DataUnavailable),
+    myColHeightsM(myResolvedHeights.size(), 0.0f){ }
 
   void
   handleBeginLoop(LatLonHeightGridIterator * /*it*/, const LatLonHeightGrid& grid) override
   {
     const size_t numLayers = grid.getNumLayers();
 
-    myHLevelsM.resize(numLayers);
-    for (size_t k = 0; k < numLayers; ++k) {
-      myHLevelsM[k] = grid.getLayerValue(k);
+    if (myHLevelsM.size() != numLayers) {
+      myHLevelsM.resize(numLayers);
+      for (size_t k = 0; k < numLayers; ++k) {
+        myHLevelsM[k] = grid.getLayerValue(k);
+      }
+      myColValues.assign(numLayers, Constants::DataUnavailable);
     }
-    myColValues.assign(numLayers, Constants::DataUnavailable);
-    myColHeightsM.resize(myResolvedHeights.size());
+    if (myColHeightsM.size() != myResolvedHeights.size()) {
+      myColHeightsM.resize(myResolvedHeights.size());
+    }
   }
 
   void
@@ -829,7 +843,8 @@ LayerAverageAlg::createCallback()
     }
   }
 
-  return std::make_unique<LayerAverageCallback>(std::move(resolvedHeights), std::move(activeOps));
+  return std::make_unique<LayerAverageCallback>(
+    std::move(resolvedHeights), std::move(activeOps), myLayerHeightsM);
 }
 
 void

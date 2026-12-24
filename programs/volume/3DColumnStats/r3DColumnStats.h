@@ -48,6 +48,10 @@ public:
   virtual IterateMode
   getIterateMode() const override { return IterateMode::ColumnsDown; }
 
+  /** Safe to execute concurrently across disjoint Y-row chunks. */
+  virtual bool
+  supportsParallelRowChunks() const override { return true; }
+
   /** Initialize or resize enabled 2D output grids when coverage or input product changes. */
   virtual void
   checkOutputGrids(std::shared_ptr<LatLonHeightGrid> input) override;

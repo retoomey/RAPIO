@@ -232,6 +232,10 @@ public:
   virtual IterateMode
   getIterateMode() const override { return IterateMode::ColumnsDown; }
 
+  /** Safe to execute concurrently across disjoint Y-row chunks. */
+  virtual bool
+  supportsParallelRowChunks() const override { return true; }
+
   /** Get our callback that does the work */
   virtual std::unique_ptr<LatLonHeightGridCallback>
   createCallback() override;
@@ -252,6 +256,9 @@ protected:
 
   /** Precalculated vil weights */
   float myVilWeights[100];
+
+  /** Per-instance guard for myVilWeights initialization */
+  bool myWeightsInitialized = false;
 
   /** Current coverage */
   LLCoverageArea myCachedCoverage;

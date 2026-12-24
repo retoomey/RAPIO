@@ -30,6 +30,10 @@ public:
   virtual IterateMode
   getIterateMode() const override { return IterateMode::ColumnsDown; }
 
+  /** Safe to execute concurrently across disjoint Y-row chunks. */
+  virtual bool
+  supportsParallelRowChunks() const override { return true; }
+
   /** Create the per-volume callback that performs column integration. */
   virtual std::unique_ptr<LatLonHeightGridCallback>
   createCallback() override;

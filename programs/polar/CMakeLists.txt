@@ -40,6 +40,15 @@ target_include_directories(rPolarVIL PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
 install(TARGETS rPolarVIL
    DESTINATION ${CMAKE_INSTALL_BINDIR}
 )
+
+if(RAPIO_BUILD_TESTS)
+  add_executable(rTestPolarVIL
+    rTestPolarVIL.cc
+  )
+  target_link_libraries(rTestPolarVIL PRIVATE rapio)
+  target_include_directories(rTestPolarVIL PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  addRAPIOTest(rTestPolarVIL COMMAND rTestPolarVIL)
+endif()
 # 3. Register Subdirectories
 add_subdirectory(rPreProAI)
 add_subdirectory(rDRradial)
