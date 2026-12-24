@@ -94,6 +94,10 @@ VolumeAlgorithm::processNewData(RAPIOData& d)
 bool
 VolumeAlgorithm::checkCoverageChange(std::shared_ptr<LatLonHeightGrid> input)
 {
+  if (!input) {
+    return false;
+  }
+
   const LLCoverageArea coverage = input->getLLCoverageArea();
 
   if (myCachedCoverage != coverage) {
@@ -151,6 +155,10 @@ VolumeAlgorithm::setTerrainData(std::shared_ptr<LatLonGrid> grid,
 void
 VolumeAlgorithm::iterate(std::shared_ptr<LatLonHeightGrid> input, LatLonHeightGridCallback& callback, IterateMode mode)
 {
+  if (!input) {
+    return;
+  }
+
   LatLonHeightGridIterator iter(*input);
 
   // Might have a remapped cache at some point, currently we're projecting which
@@ -158,10 +166,6 @@ VolumeAlgorithm::iterate(std::shared_ptr<LatLonHeightGrid> input, LatLonHeightGr
   if (myTerrainProj) {
     iter.setTerrainProj(myTerrainProj);
   }
-
-  // When NSE is added, it goes right here:
-  // if (myH263Proj) iter.setH263(myH263Proj);
-  // if (myH233Proj) iter.setH233(myH233Proj);
 
   // Route to the explicit iterator methods
   switch (mode) {
@@ -180,6 +184,10 @@ VolumeAlgorithm::iterate(std::shared_ptr<LatLonHeightGrid> input, LatLonHeightGr
 void
 VolumeAlgorithm::processVolume(std::shared_ptr<LatLonHeightGrid> input, RAPIOAlgorithm * writer)
 {
+  if (!input) {
+    return;
+  }
+
   // 1. Create the algorithm-specific callback
   auto cb = createCallback();
 

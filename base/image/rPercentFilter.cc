@@ -2,6 +2,8 @@
 #include <rFactory.h>
 #include <rError.h>
 #include <algorithm>
+#include <cmath>
+#include <limits>
 
 using namespace rapio;
 
@@ -25,21 +27,45 @@ PercentFilter::parseOptions(const std::string& params)
   float minFill = 0.33f;
 
   try {
+    int halfX = myHalfX;
+    int halfY = myHalfY;
     if (parts.size() > 0) { cutoff = std::stof(parts[0]); }
-    if (parts.size() > 1) { myHalfX = std::stoi(parts[1]); }
+    if (parts.size() > 1) { halfX = std::stoi(parts[1]); }
     if (parts.size() > 2) { minFill = std::stof(parts[2]); }
-    myHalfY = myHalfX;
-    if (parts.size() > 3) { myHalfY = std::stoi(parts[3]); }
+    halfY = halfX;
+    if (parts.size() > 3) { halfY = std::stoi(parts[3]); }
 
-    myPercentile = cutoff / 100.0f;
-    int totalWindowSize = (2 * myHalfX + 1) * (2 * myHalfY + 1);
-    myMinFillCount = static_cast<int>(minFill * totalWindowSize + 0.5f);
+    constexpr int kMaxHalf = std::numeric_limits<int>::max() / 2 - 1;
+    if ((halfX < 0) || (halfY < 0) || (halfX > kMaxHalf) || (halfY > kMaxHalf) ||
+      !std::isfinite(cutoff) || !std::isfinite(minFill))
+    {
+      fLogSevere("PercentFilter invalid params: '{}'", params);
+      return false;
+    }
+
+    if (cutoff < 0.0f) { cutoff = 0.0f; }
+    if (cutoff > 100.0f) { cutoff = 100.0f; }
+    if (minFill < 0.0f) { minFill = 0.0f; }
+    if (minFill > 1.0f) { minFill = 1.0f; }
+
+    const size_t winX = 2 * static_cast<size_t>(halfX) + 1;
+    const size_t winY = 2 * static_cast<size_t>(halfY) + 1;
+    if (winX > (static_cast<size_t>(std::numeric_limits<int>::max()) / winY)) {
+      fLogSevere("PercentFilter window size overflow: '{}'", params);
+      return false;
+    }
+    const size_t totalWindowSize = winX * winY;
+
+    myHalfX        = halfX;
+    myHalfY        = halfY;
+    myPercentile   = cutoff / 100.0f;
+    myMinFillCount = std::max(1, static_cast<int>(minFill * static_cast<float>(totalWindowSize) + 0.5f));
   } catch (const std::exception& e) {
     fLogSevere("PercentFilter param error: {}", e.what());
     return false;
   }
   return true;
-}
+} // PercentFilter::parseOptions
 
 std::string
 PercentFilter::getHelpString()
@@ -55,6 +81,10 @@ void
 PercentFilter::applyFilter(const std::shared_ptr<Array<float, 2> >& src,
   const std::shared_ptr<Array<float, 2> >                         & dst)
 {
+  if ((myHalfX < 0) || (myHalfY < 0)) {
+    return;
+  }
+
   auto& srcData = src->ref();
   auto& dstData = dst->ref();
   int width     = src->getX();
@@ -62,7 +92,9 @@ PercentFilter::applyFilter(const std::shared_ptr<Array<float, 2> >& src,
 
   std::vector<float> neighbors;
 
-  neighbors.reserve((2 * myHalfX + 1) * (2 * myHalfY + 1));
+  neighbors.reserve((2 * static_cast<size_t>(myHalfX) + 1) * (2 * static_cast<size_t>(myHalfY) + 1));
+
+  const size_t minCount = static_cast<size_t>(std::max(1, myMinFillCount));
 
   for (int i = 0; i < width; ++i) {
     for (int j = 0; j < height; ++j) {
@@ -79,13 +111,13 @@ PercentFilter::applyFilter(const std::shared_ptr<Array<float, 2> >& src,
             continue; // Resolves boundary immediately
           }
           float val = srcData[memX][memY];
-          if (val != Constants::MissingData) {
+          if (std::isfinite(val) && Constants::isGood(val)) {
             neighbors.push_back(val);
           }
         }
       }
 
-      if (neighbors.size() >= static_cast<size_t>(myMinFillCount)) {
+      if (!neighbors.empty() && (neighbors.size() >= minCount)) {
         size_t nIndex = static_cast<size_t>(neighbors.size() * myPercentile);
         if (nIndex >= neighbors.size()) { nIndex = neighbors.size() - 1; }
         std::nth_element(neighbors.begin(), neighbors.begin() + nIndex, neighbors.end());

@@ -22,6 +22,10 @@ PolarAlgorithm::ElevationVolumeCallback::handleBeginLoop(RadialSetIterator * /*i
   myRanges.resize(pc.size());
   for (size_t i = 0; i < pc.size(); ++i) {
     RadialSetPointerCache * rc = static_cast<RadialSetPointerCache *>(pc[i]);
+    if (!rc || !rc->dt) {
+      myRanges[i].assign(numgates, 0.0f);
+      continue;
+    }
     auto * rs  = static_cast<RadialSet *>(rc->dt);
     auto Tb    = rs->getElevationDegs();
     auto atKMs = startKMs;
@@ -51,8 +55,6 @@ PolarAlgorithm::initializeOptions(RAPIOOptions& o)
   o.setDefaultValue("terrain", "lak");
 
   // We'll have default abilities for 'clipping' the volume
-  // FIXME: Could these be automatic options for volume plugin?
-  // I kinda like that idea, maybe later
   o.optional("topDegs", "1000",
     "Elevation angle top cutoff degrees. Tilts outside are ignored.\n");
   o.optional("bottomDegs", "-1000",
@@ -83,7 +85,6 @@ PolarAlgorithm::processNewData(rapio::RAPIOData& d)
 
   if (r != nullptr) {
     const bool addedTilt = processRadialSet(r);
-
 
     if (addedTilt) {
       // The time, elev angle, and direct subtype for output folder
@@ -120,11 +121,9 @@ PolarAlgorithm::processRadialSet(std::shared_ptr<RadialSet> r)
 
   // Get the radar name and typename from this RadialSet.
   const std::string aTypeName = r->getTypeName();
-  const std::string aUnits    = r->getUnits();
   const size_t numRadials     = r->getNumRadials();
   const size_t numGates       = r->getNumGates();
 
-  // ProcessTimer ingest("Ingest tilt");
   fLogInfo("{} ({} Radials * {} Gates), {}, Time: {}",
     r->getTypeName(), numRadials, numGates, r->getElevationDegs(), r->getTime());
 
@@ -134,8 +133,6 @@ PolarAlgorithm::processRadialSet(std::shared_ptr<RadialSet> r)
   // Check if incoming radar/moment matches our single setup, otherwise we'd need
   // all the setup for each radar/moment.  Which we 'could' do later maybe
   if ((myRadarName != name) || (myTypeName != aTypeName)) {
-    // fLogSevere("We are linked to '{}-{}', ignoring radar/typename '{}-{}'",
-    //  myRadarName, myTypeName, name, aTypeName);
     fLogInfo("Ignoring radar/typename '{}-{}'", name, aTypeName);
     return false;
   }
@@ -157,27 +154,16 @@ PolarAlgorithm::firstDataSetup(std::shared_ptr<RadialSet> r, const std::string& 
   mySetupDone = true;
   fLogInfo("{}{}---Initial Startup---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
 
-  // Radar center coordinates
-  const LLH center = r->getRadarLocation();
-
-  // const AngleDegs cLat    = center.getLatitudeDeg();
-  // const AngleDegs cLon    = center.getLongitudeDeg();
-  // const LengthKMs cHeight = center.getHeightKM();
-
   // Link to first incoming radar and moment, we will ignore any others from now on
   fLogInfo("Linking this algorithm to radar '{}' and typename '{}' since first pass we only handle 1",
     radarName, typeName);
   myTypeName  = typeName;
   myRadarName = radarName;
 
-  // myRadarCenter = center;
-
   // -------------------------------------------------------------
   // Terrain blockage creation
   auto tp = getPlugin<PluginTerrainBlockage>("terrain");
 
-  // Hardcoding for moment.  This range here affects the terrain algorithm
-  // We could make it a param if needed.  Or maybe use the info from the tilt?
   LengthKMs rangeKMs = 500;
 
   if (tp) {
@@ -206,12 +192,10 @@ PolarAlgorithm::createOutputRadialSet(
 
   // ----------------------------------
   // Dynamic size based on the max size of tilt in a volume.
-  // FIXME: A max dimensions method for ElevationVolume/Volume?
   size_t maxGates   = 1;
   size_t maxRadials = 1;
 
   for (size_t i = 0; i < tilts.size(); ++i) {
-    // It should be a radial set.
     if (auto r = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[i])) {
       const size_t numGates   = r->getNumGates();
       const size_t numRadials = r->getNumRadials();
@@ -223,34 +207,31 @@ PolarAlgorithm::createOutputRadialSet(
       }
     }
   }
-  // Replace with setting if param passed
-  if (myNumGates > -1) { maxGates = myNumGates; }
-  if (myNumAzimuths > -1) { maxRadials = myNumAzimuths; }
+  // Replace with setting if positive param passed
+  if (myNumGates > 0) { maxGates = static_cast<size_t>(myNumGates); }
+  if (myNumAzimuths > 0) { maxRadials = static_cast<size_t>(myNumAzimuths); }
 
-  // ----------------------------------
-  // if (maxRadials > 360){ maxRadials = 360; }
-  // if (maxRadials > 720){ maxRadials = 720; }
+  // Create the output based on the first valid RadialSet in the volume
+  std::shared_ptr<rapio::RadialSet> base;
 
-  // Create the output based on one of the inputs
-  auto base = std::dynamic_pointer_cast<rapio::RadialSet>(tilts[0]);
+  for (const auto& t : tilts) {
+    base = std::dynamic_pointer_cast<rapio::RadialSet>(t);
+    if (base) { break; }
+  }
+  if (!base) { return nullptr; }
 
-  // FIXME: Humm a polar might want to change units I think.
-  // Some other settings we might need access as well
   auto set = RadialSet::Create(useTypename,
       base->getUnits(),
       base->getLocation(),
-      useTime, // Could see current time or tilt time
+      useTime,
       useElevDegs,
       base->getDistanceToFirstGateM(),
       base->getGateWidthKMs() * 1000.0,
       maxRadials,
       maxGates);
 
-  set->setSubType(useSubtype); // Mark special
-  // Debating forcing RadarName in Create, but make sure we
-  // have one since many algs require this field.
+  set->setSubType(useSubtype);
   set->setRadarName(base->getRadarName());
-  // ---------------------------------------------------
 
   return set;
 } // PolarAlgorithm::createOutputRadialSet

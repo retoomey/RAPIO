@@ -4,6 +4,7 @@
 #include "rOS.h"
 #include "rStrings.h"
 
+#include <cerrno>
 #include <queue>
 
 #include <spawn.h>    // posix_spawn
@@ -30,9 +31,7 @@ EXEWatcher::EXEInfo::createEvents(WatcherType * w)
   const int TIMEOUT    = 100;
   const size_t MAXPASS = 5;
 
-  std::vector<char> buffer;
-
-  buffer.resize(POLL_BUFFER_SIZE);
+  std::vector<char> buffer(POLL_BUFFER_SIZE);
 
   // Could store this in class maybe
   std::vector<pollfd> plist = { { myCoutPipe[0], POLLIN, 0 }, { myCerrPipe[0], POLLIN, 0 } };
@@ -42,28 +41,65 @@ EXEWatcher::EXEInfo::createEvents(WatcherType * w)
 
   WatchEvent aCoutEvent(myListener, "pipe", "");
 
-  // WatchEvent aCerrEvent(myListener); // want or not? Ignoring fix pass
+  for (;;) {
+    plist[0].fd      = myCoutPipe[0];
+    plist[0].revents = 0;
+    plist[1].fd      = myCerrPipe[0];
+    plist[1].revents = 0;
 
-  for (int rval; (rval = poll(&plist[0], plist.size(), TIMEOUT)) > 0;) {
-    // Check for various pipes
-    if (plist[0].revents & POLLIN) {
-      int bytes_read = read(myCoutPipe[0], &buffer[0], POLL_BUFFER_SIZE);
-
-      // reserve memcpy might be quickest here, just making it work for moment
-      for (int z = 0; z < bytes_read; z++) {
-        aCoutEvent.myBuffer.push_back(buffer[z]);
-      }
-    } else if (plist[1].revents & POLLIN) {
-      // Clear it out
-      read(myCerrPipe[0], &buffer[0], POLL_BUFFER_SIZE);
-    } else {
-      // Process ended
+    if ((plist[0].fd < 0) && (plist[1].fd < 0)) {
       ended = true;
-      break; // nothing left to read
+      break;
+    }
+
+    int rval = poll(plist.data(), plist.size(), TIMEOUT);
+    if (rval < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      ended = true;
+      break;
+    }
+    if (rval == 0) {
+      break; // timeout, yield back to event loop
+    }
+
+    bool madeProgress = false;
+
+    if ((plist[0].fd >= 0) && (plist[0].revents & POLLIN)) {
+      ssize_t bytes_read = read(myCoutPipe[0], buffer.data(), POLL_BUFFER_SIZE);
+      if (bytes_read > 0) {
+        aCoutEvent.myBuffer.insert(
+          aCoutEvent.myBuffer.end(), buffer.data(), buffer.data() + bytes_read);
+        madeProgress = true;
+      } else if (bytes_read == 0) {
+        close(myCoutPipe[0]);
+        myCoutPipe[0] = -1;
+      } else if (errno == EINTR) {
+        madeProgress = true;
+      }
+    }
+
+    if ((plist[1].fd >= 0) && (plist[1].revents & POLLIN)) {
+      ssize_t bytes_read = read(myCerrPipe[0], buffer.data(), POLL_BUFFER_SIZE);
+      if (bytes_read > 0) {
+        madeProgress = true;
+      } else if (bytes_read == 0) {
+        close(myCerrPipe[0]);
+        myCerrPipe[0] = -1;
+      } else if (errno == EINTR) {
+        madeProgress = true;
+      }
+    }
+
+    if (!madeProgress) {
+      // POLLHUP / POLLERR / POLLNVAL with no unread bytes left
+      ended = true;
+      break;
     }
 
     // The normal loop only breaks if the process has not generated output
-    // in the TIMEOUT period.  However if it's spamming, we'd never break,
+    // in the TIMEOUT period. However if it's spamming, we'd never break,
     // so we process at most MAXPASS messages before yielding
     counter++;
     if (counter > MAXPASS) {
@@ -72,23 +108,25 @@ EXEWatcher::EXEInfo::createEvents(WatcherType * w)
   } // END FOR
 
   // Add new event if we got data
-  if (aCoutEvent.myBuffer.size() > 0) {
+  if (!aCoutEvent.myBuffer.empty()) {
     w->addEvent(aCoutEvent);
   }
 
-  //  kill(myPid, SIGKILL); // Kill the spawned thing..
-
-  // This always blocks...now if we fell through it died, so ok...
   if (ended) {
     fLogInfo("Watched process external termination.");
-    // This is blocking for whole program.  Are we ok here?
-    int exit_code;
-    waitpid(myPid, &exit_code, 0);
+    int exit_code = 0;
+    while ((waitpid(myPid, &exit_code, 0) < 0) && (errno == EINTR)) { }
     fLogInfo("--->Exit code: {}", exit_code);
-    // Make sure our pipes closed
+    // Make sure our pipes and file actions are closed cleanly
     posix_spawn_file_actions_destroy(&myFA);
-    close(myCoutPipe[0]);
-    close(myCerrPipe[0]);
+    if (myCoutPipe[0] >= 0) {
+      close(myCoutPipe[0]);
+      myCoutPipe[0] = -1;
+    }
+    if (myCerrPipe[0] >= 0) {
+      close(myCerrPipe[0]);
+      myCerrPipe[0] = -1;
+    }
     myConnected = false;
   }
 } // EXEWatcher::EXEInfo::createEvents
@@ -106,56 +144,74 @@ EXEWatcher::getEvents()
 bool
 EXEWatcher::EXEInfo::connect()
 {
-  // https://unix.stackexchange.com/questions/252901/get-output-of-posix-spawn
-  // https://stackoverflow.com/questions/13893085/posix-spawnp-and-piping-child-output-to-a-string
-  // Popen not flexible enough, we some crazy asynchronous stuff
-  // I'm avoiding threads at moment by event loop polling, threading 'might' be more efficient here
-  // but any master coder knows this brings in mutexes and extra fun stuff.
-
   // Using % to separate arguments since ", ' and / are already used heavily for grouping
   std::vector<std::string> argsin;
 
   Strings::splitWithoutEnds(myParams, '%', &argsin);
-
-  // Create our own pipes
-  if (pipe(myCoutPipe) || pipe(myCerrPipe)) {
-    fLogSevere("Failed to create pipes for processes");
+  if (argsin.empty() || argsin[0].empty()) {
+    fLogSevere("EXEWatcher: empty command line.");
     return false;
   }
 
-  int ret;
+  auto closePipes = [this]() {
+      if (myCoutPipe[0] >= 0) { close(myCoutPipe[0]); myCoutPipe[0] = -1; }
+      if (myCoutPipe[1] >= 0) { close(myCoutPipe[1]); myCoutPipe[1] = -1; }
+      if (myCerrPipe[0] >= 0) { close(myCerrPipe[0]); myCerrPipe[0] = -1; }
+      if (myCerrPipe[1] >= 0) { close(myCerrPipe[1]); myCerrPipe[1] = -1; }
+    };
 
-  ret = posix_spawn_file_actions_init(&myFA);
+  // Create our own pipes separately so a second failure doesn't leak the first pair.
+  if (pipe(myCoutPipe) != 0) {
+    myCoutPipe[0] = myCoutPipe[1] = -1;
+    fLogSevere("Failed to create stdout pipe for process");
+    return false;
+  }
+  if (pipe(myCerrPipe) != 0) {
+    myCerrPipe[0] = myCerrPipe[1] = -1;
+    closePipes();
+    fLogSevere("Failed to create stderr pipe for process");
+    return false;
+  }
+
+  int ret = posix_spawn_file_actions_init(&myFA);
+  if (ret != 0) {
+    closePipes();
+    fLogSevere("Failed to initialize posix_spawn_file_actions");
+    return false;
+  }
 
   // Make child send stuff to us
-  // close is kinda like listening, open is the push >> of the child..kinda..uggggh
   ret = posix_spawn_file_actions_addclose(&myFA, myCoutPipe[0]);
-  ret = posix_spawn_file_actions_addclose(&myFA, myCerrPipe[0]);
-  ret = posix_spawn_file_actions_adddup2(&myFA, myCoutPipe[1], 1);
-  ret = posix_spawn_file_actions_adddup2(&myFA, myCerrPipe[1], 2);
+  if (ret == 0) { ret = posix_spawn_file_actions_addclose(&myFA, myCerrPipe[0]); }
+  if (ret == 0) { ret = posix_spawn_file_actions_adddup2(&myFA, myCoutPipe[1], 1); }
+  if (ret == 0) { ret = posix_spawn_file_actions_adddup2(&myFA, myCerrPipe[1], 2); }
+  if (ret != 0) {
+    posix_spawn_file_actions_destroy(&myFA);
+    closePipes();
+    fLogSevere("Failed to configure posix_spawn_file_actions");
+    return false;
+  }
 
-  // Other way >> to file...
-  // posix_spawn_file_actions_addopen(&a, 1, "/tmp/log", O_WRONLY | O_CREAT | O_TRUNC, 0644);
-  // posix_spawn_file_actions_adddup2(&a, 1, 2);
-
-  // I need args dynamic for general ability obviously
-  std::vector<std::string> args; // FIXME: Does posix_spawnp need this memory preserved?
+  // Copy args once before capturing char* pointers so vector reallocation
+  // can never invalidate SSO string buffers.
+  std::vector<std::string> args = argsin;
   std::vector<char *> cargs;
-
-  for (size_t i = 0; i < argsin.size(); i++) {
-    args.push_back(argsin[i]);
-    cargs.push_back(&args[i][0]);
+  cargs.reserve(args.size() + 1);
+  for (auto& s : args) {
+    cargs.push_back(s.data());
   }
   cargs.push_back(nullptr);
 
-  // Spawn child with our ENV, close pipes
-  ret = posix_spawnp(&myPid, &args[0][0], &myFA, NULL, &cargs[0], environ);
+  // Spawn child with our ENV, close write ends of pipes
+  ret = posix_spawnp(&myPid, cargs[0], &myFA, NULL, cargs.data(), environ);
   close(myCoutPipe[1]);
+  myCoutPipe[1] = -1;
   close(myCerrPipe[1]);
+  myCerrPipe[1] = -1;
 
-  // I think checking ret once at end is enough for our purposes,
-  // since the final spawn should fail if anything in pipeline did.
-  if (ret) {
+  if (ret != 0) {
+    posix_spawn_file_actions_destroy(&myFA);
+    closePipes();
     fLogSevere("Spawned EXE watcher failed to call external process. Is the executable in path?");
     return false;
   }
@@ -171,8 +227,6 @@ EXEWatcher::attach(const std::string & param,
   bool                              /*archive*/,
   IOListener *                       l)
 {
-  // Guess we do the connection right?
-  //
   std::shared_ptr<EXEInfo> newWatch = std::make_shared<EXEInfo>(l, param);
   bool success = newWatch->connect();
 

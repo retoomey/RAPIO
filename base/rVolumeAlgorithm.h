@@ -77,6 +77,17 @@ public:
   virtual IterateMode
   getIterateMode() const { return IterateMode::ColumnsDown; }
 
+  /**
+   * @brief Whether this algorithm's callbacks can safely execute concurrently
+   *        across disjoint Y-row chunks [startY, endY) in RAPIOFusionAlgs.
+   *
+   * Algorithms returning true must return a fresh callback with private mutable
+   * state from each createCallback() call, write only to [y][x] cells for
+   * y in [startY, endY), and support IterateMode::ColumnsDown.
+   */
+  virtual bool
+  supportsParallelRowChunks() const { return false; }
+
   /** Generate the callback for this particular algorithm */
   virtual std::unique_ptr<LatLonHeightGridCallback>
   createCallback() = 0;
@@ -91,7 +102,12 @@ public:
     std::shared_ptr<LatLonGridProjection>    proj = nullptr);
 
   /** Do we have valid terrain? */
-  bool haveTerrain(){ return (myTerrainProj != nullptr); }
+  bool
+  haveTerrain() const { return (myTerrainProj != nullptr); }
+
+  /** Get the current terrain projection (may be nullptr). */
+  std::shared_ptr<LatLonGridProjection>
+  getTerrainProj() const { return myTerrainProj; }
 
   /** Add a 2D environmental (NSE) grid into this algorithm's managed NSE group. */
   void
@@ -160,7 +176,7 @@ private:
 
   // Note: This is because Fusion might call N VolumeAlgorithms, and several
   // may want terrain.  We don't want to duplicate terrain storage per instance.
-  // So we have a satic cache to share terrain data across all VolumeAlgorithm instances
+  // So we have a static cache to share terrain data across all VolumeAlgorithm instances
   static std::map<std::string, std::shared_ptr<LatLonGrid> > ourTerrainGridCache;
   static std::map<std::string, std::shared_ptr<LatLonGridProjection> > ourTerrainProjCache;
   static std::mutex ourTerrainMutex;
