@@ -4,6 +4,8 @@
 #include "rDataTypeGroup.h"
 #include "rLatLonGrid.h"
 #include "rDataProjection.h"
+#include <algorithm>
+#include <cmath>
 
 using namespace rapio;
 
@@ -73,7 +75,7 @@ public:
       hdiff = (heights[1] - heights[0]) * 1000.0f; // Assume bottom layer matches layer above
     }
 
-    if ((v == Constants::DataUnavailable) || (v == Constants::MissingData)) {
+    if (!Constants::isGood(v) || !std::isfinite(v)) {
       return;
     }
 
@@ -84,12 +86,14 @@ public:
       et18 = currentH;
     }
 
-    int vpos = (int) std::fabs(v);
-    int vint = std::min(vpos, vil_upper);
-
-    if (vint < 100) {
-      vil += myVilWeights[vint] * hdiff;
+    if (v < 0.0f) {
+      return;
     }
+
+    const int vpos = (v >= 100.0f) ? 100 : static_cast<int>(v);
+    const int vint = std::min(vpos, vil_upper);
+
+    vil += myVilWeights[vint] * hdiff;
     if ((vpos < 100) && ((H263K < currentH) && (currentH < H233K))) {
       vii += myVilWeights[vpos] * hdiff;
     }
@@ -113,7 +117,7 @@ public:
 
       if (et18 > 0.0f) {
         vild = vil / (et18 / 1000.0f); // et18 in km for density
-        const float et2 = (et18 / 1000.0f) * (et18 / 1000.0f);
+        const float et2 = et18 * et18; // et18 in meters matches 2.3810964e-6 s^-2
         w = std::sqrt(std::max(0.0f, (15.780608f * vil) - (0.0000023810964f * et2)));
       } else {
         vild = d;

@@ -5,6 +5,8 @@
 #include "rDirWalker.h"
 #include "rProcessTimer.h"
 
+#include <limits>
+
 using namespace rapio;
 
 void
@@ -32,7 +34,7 @@ RAPIOFusionRosterAlg::declareOptions(RAPIOOptions& o)
 
   o.optional("roster", home, "Location of roster/cache folder.");
 
-  #if USE_STATIC_NEAREST
+  #ifdef USE_STATIC_NEAREST
   // In this case, we'll use FUSION_MAX_CONTRIBUTING
   #else
   o.optional("nearest", "3", "How many sources contribute? Note: The largest this is the more RAM to run roster.");
@@ -60,15 +62,16 @@ RAPIOFusionRosterAlg::processOptions(RAPIOOptions& o)
   #ifdef USE_STATIC_NEAREST
   myNearestCount = FUSION_MAX_CONTRIBUTING;
   #else
-  myNearestCount = o.getInteger("nearest");
-  if (myNearestCount < 1) {
+  int nearest = o.getInteger("nearest");
+  if (nearest < 1) {
     fLogInfo("Setting nearest to 1");
-    myNearestCount = 1;
+    nearest = 1;
   }
-  if (myNearestCount > 6) {
+  if (nearest > 6) {
     fLogInfo("Setting nearest to 6");
-    myNearestCount = 6;
+    nearest = 6;
   }
+  myNearestCount = static_cast<size_t>(nearest);
   #endif // ifdef USE_STATIC_NEAREST
   fLogInfo(">>>>>>Using a nearest neighbor value of {}", myNearestCount);
 
@@ -80,12 +83,43 @@ RAPIOFusionRosterAlg::processOptions(RAPIOOptions& o)
   }
 } // RAPIOFusionRosterAlg::processOptions
 
+bool
+RAPIOFusionRosterAlg::computeNearestArraySizes(
+  size_t numX, size_t numY, size_t numZ, size_t nearestCount,
+  size_t& outNFULL, size_t& outTotalEntries)
+{
+  const size_t maxVal = std::numeric_limits<size_t>::max();
+  if ((numX != 0) && (numY > maxVal / numX)) {
+    return false;
+  }
+  const size_t xy = numX * numY;
+  if ((xy != 0) && (numZ > maxVal / xy)) {
+    return false;
+  }
+  const size_t nfull = xy * numZ;
+  if ((nfull != 0) && (nearestCount > maxVal / nfull)) {
+    return false;
+  }
+  outNFULL        = nfull;
+  outTotalEntries = nfull * nearestCount;
+  return true;
+}
+
 void
 RAPIOFusionRosterAlg::firstTimeSetup()
 {
   // Full tile/CONUS we represent
-  size_t size = myNearestCount;
-  int NFULL   = myFullGrid.getNumX() * myFullGrid.getNumY() * myFullGrid.getNumZ();
+  const size_t size = myNearestCount;
+  size_t NFULL      = 0;
+  size_t totalEntries = 0;
+
+  if (!computeNearestArraySizes(myFullGrid.getNumX(), myFullGrid.getNumY(), myFullGrid.getNumZ(),
+    size, NFULL, totalEntries))
+  {
+    throw RAPIOException(
+      fmt::format("Nearest array size overflow for grid {}x{}x{} with nearest={}.",
+        myFullGrid.getNumX(), myFullGrid.getNumY(), myFullGrid.getNumZ(), size));
+  }
   ProcessTimer createGrid("Created");
 
   myNearestIndex = DimensionMapper({ myFullGrid.getNumX(), myFullGrid.getNumY(), myFullGrid.getNumZ() });
@@ -97,10 +131,10 @@ RAPIOFusionRosterAlg::firstTimeSetup()
   #else
 
   // New way, grouped separately (dynamic for possible memory locality issues)
-  fLogInfo("Creating nearest array of size {}, each cell {} bytes.", NFULL,
-    (sizeof(SourceIDKey) + sizeof(float)) * (NFULL * size));
-  myNearestSourceIDKeys = std::vector<SourceIDKey>(NFULL * size, 0);
-  myNearestRanges       = std::vector<float>(NFULL * size, std::numeric_limits<float>::max()); // The ranges per location
+  fLogInfo("Creating nearest array of size {}, total {} bytes.", NFULL,
+    (sizeof(SourceIDKey) + sizeof(float)) * totalEntries);
+  myNearestSourceIDKeys = std::vector<SourceIDKey>(totalEntries, 0);
+  myNearestRanges       = std::vector<float>(totalEntries, std::numeric_limits<float>::max()); // The ranges per location
   #endif
 
   fLogInfo("{}", createGrid);
@@ -172,11 +206,21 @@ RAPIOFusionRosterAlg::ingest(const std::string& sourcename, const std::string& f
     return;
   }
 
-  // Make sure we have correct size..or skip
-  const size_t numZ     = myFullGrid.getNumZ();
-  const size_t expected = numX * numY * numZ;
+  // Validate subgrid bounds and make sure we have correct size..or skip
+  const size_t gridX = myFullGrid.getNumX();
+  const size_t gridY = myFullGrid.getNumY();
+  const size_t numZ  = myFullGrid.getNumZ();
+  if ((startX > gridX) || (numX > gridX - startX) ||
+    (startY > gridY) || (numY > gridY - startY))
+  {
+    fLogSevere("Subgrid out of bounds for {}: start({},{}) size({},{}) vs full({},{})",
+      fullpath, startX, startY, numX, numY, gridX, gridY);
+    return;
+  }
 
-  if (out.size() != expected) {
+  size_t expected = 0;
+  size_t ignored  = 0;
+  if (!computeNearestArraySizes(numX, numY, numZ, 1, expected, ignored) || (out.size() != expected)) {
     fLogSevere("Expected {} points but got {} for {}", expected, out.size(), fullpath);
     fLogSevere("EXTRA: {}, {}, {}", numX, numY, numZ);
     return;
@@ -281,6 +325,7 @@ RAPIOFusionRosterAlg::generateNearest()
 
   fLogInfo("Total walk/merge time {} ({}) sources active.", *myWalkTimer, myWalkCount);
   delete myWalkTimer;
+  myWalkTimer = nullptr;
 } // RAPIOFusionRosterAlg::generateNearest
 
 void
@@ -290,7 +335,7 @@ RAPIOFusionRosterAlg::nearestNeighbor(std::vector<FusionRangeCache>& out, size_t
   size_t counter    = 0;
   const size_t size = myNearestCount;
 
-  #if USER_STATIC_NEAREST
+  #ifdef USE_STATIC_NEAREST
 
   for (size_t z = 0; z < myFullGrid.getNumZ(); ++z) {
     for (size_t y = startY; y < startY + numY; ++y) {   // north to south
@@ -314,7 +359,7 @@ RAPIOFusionRosterAlg::nearestNeighbor(std::vector<FusionRangeCache>& out, size_t
           // ...then shift elements to make room for v
           // which pushes out the largest
           if (index < size - 1) {
-            for (int i = size - 1; i > index; --i) {
+            for (size_t i = size - 1; i > index; --i) {
               c.range[i] = c.range[i - 1];
               c.id[i]    = c.id[i - 1];
             }
@@ -327,7 +372,7 @@ RAPIOFusionRosterAlg::nearestNeighbor(std::vector<FusionRangeCache>& out, size_t
       }
     }
   }
-  #else // if USER_STATIC_NEAREST
+  #else // ifdef USE_STATIC_NEAREST
 
   // NEW WAY TESTING
   for (size_t z = 0; z < myFullGrid.getNumZ(); ++z) {
@@ -352,7 +397,7 @@ RAPIOFusionRosterAlg::nearestNeighbor(std::vector<FusionRangeCache>& out, size_t
           // ...then shift elements to make room for v
           // which pushes out the largest
           if (index2 < size - 1) {
-            for (int i = size - 1; i > static_cast<int>(index2); --i) {
+            for (size_t i = size - 1; i > index2; --i) {
               r[atr + i] = r[atr + i - 1];
               k[atr + i] = k[atr + i - 1];
             }
@@ -365,7 +410,7 @@ RAPIOFusionRosterAlg::nearestNeighbor(std::vector<FusionRangeCache>& out, size_t
       }
     }
   }
-  #endif // if USER_STATIC_NEAREST
+  #endif // ifdef USE_STATIC_NEAREST
 } // RAPIOFusionRosterAlg::nearestNeighbor
 
 void
@@ -380,7 +425,7 @@ RAPIOFusionRosterAlg::generateMasks()
     s.mask.clearAllBits();
   }
 
-  #if USE_STATIC_NEAREST
+  #ifdef USE_STATIC_NEAREST
   // Mask generation algorithm
   for (size_t z = 0; z < myFullGrid.getNumZ(); ++z) {
     for (size_t y = 0; y < myFullGrid.getNumY(); ++y) {
@@ -403,12 +448,11 @@ RAPIOFusionRosterAlg::generateMasks()
           const size_t ly   = y - (info->startY);
           const size_t li   = b.getIndex3D(lx, ly, z);
           info->mask.set1(li); // Set one bit
-          counter++;
         }
       }
     }
   }
-  #else // if USE_STATIC_NEAREST
+  #else // ifdef USE_STATIC_NEAREST
 
   // Mask generation algorithm
   auto& k = myNearestSourceIDKeys;
@@ -501,6 +545,7 @@ RAPIOFusionRosterAlg::processHeartbeat(const Time& n, const Time& p)
   }
 }
 
+#ifndef RAPIO_NO_MAIN
 int
 main(int argc, char * argv[])
 {
@@ -508,3 +553,4 @@ main(int argc, char * argv[])
 
   alg.executeFromArgs(argc, argv);
 } // main
+#endif

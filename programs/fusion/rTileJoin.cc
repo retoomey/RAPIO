@@ -1,19 +1,23 @@
 #include "rTileJoin.h"
+#include "rArith.h"
 #include "rLatLonGrid.h"
 #include "rPluginPartition.h"
+
+#include <algorithm>
+#include <cmath>
 
 using namespace rapio;
 
 std::string
 TileJoinDatabase::getKey(std::shared_ptr<LatLonGrid> l)
 {
-  // Create a 'key' for this incoming LatLonGrid
+  // Create a delimited 'key' for this incoming LatLonGrid
   const std::string aTypeName = l->getTypeName();
   const std::string aSubType  = l->getSubType();
   // Adding time as key.  We're assuming each partition has a matching unique time.
   // FIXME: This might not be true of post MRMS algs.  Should be for fusion though
   Time dataTime         = l->getTime();
-  const std::string key = aTypeName + aSubType + dataTime.getString();
+  const std::string key = aTypeName + "|" + aSubType + "|" + dataTime.getString();
 
   return key;
 }
@@ -45,12 +49,12 @@ TileJoinDatabase::add(std::shared_ptr<LatLonGrid> l, std::string& databaseKey)
 
   if (it == myEntries.end()) {
     fLogInfo("Creating tile cache for '{}'", key);
-    // myEntries[key] = TileJoinDatabaseEntry(myPartitionInfo.size(), dataTime);
-    myEntries.emplace(key, TileJoinDatabaseEntry(myPartitionInfo.size(), dataTime));
+    myEntries.emplace(key, TileJoinDatabaseEntry(myPartitionInfo.size(), dataTime,
+      l->getTypeName(), l->getSubType()));
   }
 
   // Add this item.
-  bool full = myEntries[key].add(l, partNumber);
+  bool full = myEntries[key].add(l, static_cast<size_t>(partNumber));
 
   if (full) {
     return true;
@@ -61,15 +65,55 @@ TileJoinDatabase::add(std::shared_ptr<LatLonGrid> l, std::string& databaseKey)
 std::vector<std::string>
 TileJoinDatabase::getExpiredKeys(const Time& t)
 {
-  std::vector<std::string> expiredList;
+  std::vector<std::pair<Time, std::string>> expired;
 
   for (const auto& p:myEntries) {
     if (p.second.getTime() < t) {
       fLogInfo("key '{}' with time {} has expired.", p.first, p.second.getTime());
-      expiredList.push_back(p.first);
+      expired.emplace_back(p.second.getTime(), p.first);
     }
   }
+  std::sort(expired.begin(), expired.end(),
+    [](const auto& a, const auto& b) {
+      return (a.first < b.first) || ((a.first == b.first) && (a.second < b.second));
+    });
+
+  std::vector<std::string> expiredList;
+  expiredList.reserve(expired.size());
+  for (const auto& item : expired) {
+    expiredList.push_back(item.second);
+  }
   return expiredList;
+}
+
+std::vector<std::string>
+TileJoinDatabase::getOlderKeys(
+  const std::string& typeName,
+  const std::string& subType,
+  const Time& beforeTime) const
+{
+  std::vector<std::pair<Time, std::string>> older;
+
+  for (const auto& p : myEntries) {
+    const auto& entry = p.second;
+    if ((entry.getTypeName() == typeName) &&
+      (entry.getSubType() == subType) &&
+      (entry.getTime() < beforeTime))
+    {
+      older.emplace_back(entry.getTime(), p.first);
+    }
+  }
+  std::sort(older.begin(), older.end(),
+    [](const auto& a, const auto& b) {
+      return (a.first < b.first) || ((a.first == b.first) && (a.second < b.second));
+    });
+
+  std::vector<std::string> olderKeys;
+  olderKeys.reserve(older.size());
+  for (const auto& item : older) {
+    olderKeys.push_back(item.second);
+  }
+  return olderKeys;
 }
 
 void
@@ -163,31 +207,52 @@ TileJoinAlg::processOptions(RAPIOOptions& o)
 int
 TileJoinDatabase::getPartitionNumber(std::shared_ptr<LatLonGrid>& l)
 {
-  // We'll check the center of the LatLonGrid and find the partition from that
-  // it should be 'good enough' for moment.
-  // FIXME: Check all coordinates for exact match/size, etc.  Validate better
-  // Right now you could mess up data in and break things.
-  int partNumber = myPartitionInfo.getPartitionNumber(l->getCenterLocation());
+  if (!l) {
+    return -1;
+  }
 
-  // fLogSevere("INCOMING CENTER: {}, partition is {}", l->getCenterLocation(), partNumber);
+  const int partNumber = myPartitionInfo.getPartitionNumber(l->getCenterLocation());
+  if ((partNumber < 0) || (static_cast<size_t>(partNumber) >= myPartitionInfo.size())) {
+    return -1;
+  }
+
+  const auto& expected = myPartitionInfo.getPartition(static_cast<size_t>(partNumber));
+  if ((l->getNumLons() != expected.getNumX()) || (l->getNumLats() != expected.getNumY())) {
+    fLogSevere("TileJoin: tile dimensions {}x{} do not match partition {} ({}x{})",
+      l->getNumLons(), l->getNumLats(), partNumber, expected.getNumX(), expected.getNumY());
+    return -1;
+  }
+  if (!Arith::feq(l->getLatSpacing(), static_cast<float>(expected.getLatSpacing())) ||
+    !Arith::feq(l->getLonSpacing(), static_cast<float>(expected.getLonSpacing())))
+  {
+    fLogSevere("TileJoin: tile spacing ({}, {}) does not match partition {} ({}, {})",
+      l->getLatSpacing(), l->getLonSpacing(), partNumber, expected.getLatSpacing(), expected.getLonSpacing());
+    return -1;
+  }
+  if ((std::fabs(l->getLocation().getLatitudeDeg() - expected.getNWLat()) > expected.getLatSpacing() * 0.5) ||
+    (std::fabs(l->getLocation().getLongitudeDeg() - expected.getNWLon()) > expected.getLonSpacing() * 0.5))
+  {
+    fLogSevere("TileJoin: tile NW corner ({}, {}) does not match partition {} ({}, {})",
+      l->getLocation().getLatitudeDeg(), l->getLocation().getLongitudeDeg(),
+      partNumber, expected.getNWLat(), expected.getNWLon());
+    return -1;
+  }
+
   return partNumber;
 }
 
 void
 TileJoinAlg::firstSetup()
 {
-  static bool first = true;
-
   // Initial setup of database, etc.
-  if (first) {
+  if (!myIsSetup) {
     myTileJoinDatabase = std::make_shared<TileJoinDatabase>(myPartitionInfo);
 
     // Make a LatLonGrid we'll use to store the output tiles into.  Name and
     // units, etc. will come from the tiles.
     myLLGOutput = LatLonGrid::Create("Cache", "dBZ", Time(), myFullGrid);
-    // myLLGOutput->fillPrimary(Constants::DataUnavailable);
+    myIsSetup   = true;
   }
-  first = false;
 }
 
 void
@@ -223,15 +288,17 @@ TileJoinAlg::processNewData(rapio::RAPIOData& d)
      * fLogSevere("Doing fourth add to check..");
      */
 
-    // if full on add, we'll write it out immediately
-    // FIXME: One issue with this current design is if an old grid is missing a tile, and the
-    // history is long, it's possible that the old one will write out (expire) after the new one, which we
-    // probably don't want.  When we write out a 'full' one for a time, we should first write out all the
-    // partial old ones for the same typename.  This would require more database work to store times
-    // separate from keys.  Baby steps
+    // Flush older partial tile groups for the same product before writing a newer
+    // complete group so downstream timestamps remain monotonic.
     if (myTileJoinDatabase->add(l, databaseKey)) {
-      myTileJoinDatabase->finalizeEntry(databaseKey, myLLGOutput);
       IOConfig myOverrides; // None for now
+      auto olderKeys = myTileJoinDatabase->getOlderKeys(
+        l->getTypeName(), l->getSubType(), l->getTime());
+      for (const auto& oldKey : olderKeys) {
+        myTileJoinDatabase->finalizeEntry(oldKey, myLLGOutput);
+        writeOutputProduct(myLLGOutput->getTypeName(), myLLGOutput, myOverrides);
+      }
+      myTileJoinDatabase->finalizeEntry(databaseKey, myLLGOutput);
       writeOutputProduct(myLLGOutput->getTypeName(), myLLGOutput, myOverrides);
     }
 
@@ -259,6 +326,7 @@ TileJoinAlg::processHeartbeat(const Time& /*n*/, const Time& p)
   }
 }
 
+#ifndef RAPIO_NO_MAIN
 int
 main(int argc, char * argv[])
 {
@@ -267,3 +335,4 @@ main(int argc, char * argv[])
 
   alg.executeFromArgs(argc, argv);
 }
+#endif

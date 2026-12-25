@@ -85,6 +85,13 @@ public:
     return myPartitions[myPartitionNumber - 1];
   }
 
+  /** Get a read-only reference to a partition by 0-based index */
+  inline const LLCoverageArea&
+  getPartition(size_t index) const
+  {
+    return myPartitions.at(index);
+  }
+
   /** Get the number of partitions we store */
   inline size_t
   size() const

@@ -2,7 +2,9 @@
 
 #include "rLLCoverageArea.h"
 
+#include <cstdint>
 #include <fstream>
+#include <limits>
 
 using namespace rapio;
 
@@ -151,7 +153,7 @@ FusionCache::readRangeFile(const std::string& filename,
     return false;
   }
 
-  size_t count;
+  size_t count = 0;
 
   infile.read(reinterpret_cast<char *>(&x), sizeof(x));
   infile.read(reinterpret_cast<char *>(&y), sizeof(y));
@@ -161,25 +163,49 @@ FusionCache::readRangeFile(const std::string& filename,
   // Why is count needed?  Isn't it a multiple of x,y,z or something?
   infile.read(reinterpret_cast<char *>(&count), sizeof(count));
 
-  // We don't want to use a count that wasn't read correctly...
-  if (infile) {
-    try{
-      // Read the data from the file into the vector
-      data.resize(count);
-      infile.read(reinterpret_cast<char *>(data.data()), count * sizeof(FusionRangeCache));
-    }catch (std::bad_alloc& e) {
-      // Memory check as well.
-      fLogSevere("Failed to allocation space for {}", count);
+  if (!infile) {
+    fLogSevere("Couldn't read header of existing cache file {}", filename);
+    data.clear();
+    infile.close();
+    return false;
+  }
+
+  if (count > std::numeric_limits<size_t>::max() / sizeof(FusionRangeCache)) {
+    fLogSevere("Cache file {} count {} overflows byte size", filename, count);
+    data.clear();
+    infile.close();
+    return false;
+  }
+
+  const std::streampos dataPos = infile.tellg();
+  infile.seekg(0, std::ios::end);
+  const std::streampos endPos = infile.tellg();
+  infile.seekg(dataPos);
+
+  const uint64_t requiredBytes = static_cast<uint64_t>(count) * sizeof(FusionRangeCache);
+  if ((dataPos < 0) || (endPos < dataPos) || (static_cast<uint64_t>(endPos - dataPos) < requiredBytes)) {
+    fLogSevere("Cache file {} truncated for count {}", filename, count);
+    data.clear();
+    infile.close();
+    return false;
+  }
+
+  try {
+    data.resize(count);
+    if (count > 0) {
+      infile.read(reinterpret_cast<char *>(data.data()), static_cast<std::streamsize>(requiredBytes));
     }
+  } catch (const std::bad_alloc&) {
+    fLogSevere("Failed to allocate space for {} in {}", count, filename);
+    data.clear();
+    infile.close();
+    return false;
   }
 
   if (!infile) {
-    // handle error reading file
     fLogSevere("Couldn't read existing cache file {}", filename);
+    data.clear();
     infile.close();
-    // Copy file to someplace (Debugging)
-    // static size_t count = 0;
-    // OS::moveFile(filename, "/home/mrms/BADCACHE/badcache_" + std::to_string(count++) + ".cache");
     return false;
   }
   infile.close();

@@ -151,6 +151,11 @@ public:
   virtual void
   processHeartbeat(const Time& n, const Time& p) override;
 
+  /** Compute 64-bit NFULL and total nearest-array entries with overflow checking. */
+  static bool
+  computeNearestArraySizes(size_t numX, size_t numY, size_t numZ, size_t nearestCount,
+    size_t& outNFULL, size_t& outTotalEntries);
+
 protected:
 
   /** First time setup */
@@ -160,7 +165,7 @@ protected:
   /** Coordinates for the total merger grid */
   LLCoverageArea myFullGrid;
 
-  #ifdef USE_STATIC
+  #ifdef USE_STATIC_NEAREST
   /** The full tile/CONUS grid of nearest for a x,y,z location */
   std::vector<NearestIDs> myNearest;
   #else
@@ -183,16 +188,16 @@ protected:
   std::vector<SourceInfo> mySourceInfos;
 
   /** Sum timer for group operations */
-  ProcessTimerSum * myWalkTimer;
+  ProcessTimerSum * myWalkTimer = nullptr;
 
   /** Count files/sources processed in a walk */
-  size_t myWalkCount;
+  size_t myWalkCount = 0;
 
   /** My nearest count (how many contribute) */
-  size_t myNearestCount;
+  size_t myNearestCount = 3;
 
   /** My static field (ignore expiration times) */
-  bool myStatic;
+  bool myStatic = false;
 };
 
 class myDirWalker : public DirWalker

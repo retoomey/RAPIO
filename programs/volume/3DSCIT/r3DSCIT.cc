@@ -124,8 +124,8 @@ public:
     const double lonSpacing = grid.getLonSpacing();
     const double nLat       = grid.getLocation().getLatitudeDeg();
     const double sLat       = nLat - static_cast<double>(myNumLats) * latSpacing;
-    const double tmpConst   = (nLat - sLat) * PI / 180.0;
-    const double pixelArea  = (lonSpacing * 111.0) * (std::cos(tmpConst) * latSpacing * 111.0);
+    const double midLatRad  = ((nLat + sLat) * 0.5) * PI / 180.0;
+    const double pixelArea  = (lonSpacing * 111.0) * (std::fabs(std::cos(midLatRad)) * latSpacing * 111.0);
 
     std::vector<double> heightDiff(myNumLayers, 0.0);
 
@@ -159,7 +159,7 @@ public:
         }
 
         for (size_t nc = numClustA; nc < numClustB; ++nc) {
-          size_t ncTh = 0;
+          const size_t firstNewClusterIdx = clusters.size();
 
           const size_t iIdx = (th == 0) ? myNumLons : clusters[nc].gridPt.size();
           const size_t jIdx = (th == 0) ? myNumLats : 1;
@@ -228,7 +228,6 @@ public:
 
                 if (!addedToExisting) {
                   numCluster++;
-                  ncTh++;
                   labelGrid[cellIdx] = numCluster;
 
                   Cluster2D clust;
@@ -245,22 +244,22 @@ public:
           }
 
           // Filter out clusters smaller than the minimum area threshold
-          const size_t startIdx = (clusters.size() >= ncTh) ? (clusters.size() - ncTh) : 0;
-          for (size_t l = startIdx; l < clusters.size(); ++l) {
+          size_t survivingSubClusters = 0;
+          for (size_t l = firstNewClusterIdx; l < clusters.size(); ++l) {
             const size_t numpts = clusters[l].gridPt.size();
             if ((numpts > 0) && ((static_cast<double>(numpts) * pixelArea) < static_cast<double>(myMinAreaKm2))) {
               for (const auto& pt : clusters[l].gridPt) {
                 labelGrid[pt.j * myNumLons + pt.i] = 0;
               }
               clusters[l].gridPt.clear();
-              if ((th > 0) && (ncTh > 0)) {
-                ncTh--;
-              }
+            }
+            if (!clusters[l].gridPt.empty()) {
+              survivingSubClusters++;
             }
           }
 
-          // Compress clusters: if higher-dBZ sub-clusters exist, remove parent lower-dBZ cluster
-          if ((nc < clusters.size()) && (ncTh > 0) && (th > 0) && !clusters[nc].gridPt.empty()) {
+          // Compress clusters: if higher-dBZ sub-clusters survive, remove parent lower-dBZ cluster
+          if ((th > 0) && (survivingSubClusters > 0) && (nc < clusters.size()) && !clusters[nc].gridPt.empty()) {
             clusters[nc].gridPt.clear();
           }
         }

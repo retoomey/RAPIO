@@ -240,8 +240,10 @@ public:
       if (!Constants::isGood(mySlopeE)) { mySlopeE = 0.0f; }
       if (!Constants::isGood(mySlopeS)) { mySlopeS = 0.0f; }
 
-      myPixelsPerKmLat = 111.0f * it->getLatSpacing();
-      myPixelsPerKmLon = 111.0f * it->getLonSpacing() * std::cos(atLat * kDegToRad);
+      const float kmPerPixelLat = 111.0f * it->getLatSpacing();
+      const float kmPerPixelLon = 111.0f * it->getLonSpacing() * std::cos(atLat * kDegToRad);
+      myPixelsPerKmLat = (kmPerPixelLat > 1e-6f) ? (1.0f / kmPerPixelLat) : 0.0f;
+      myPixelsPerKmLon = (kmPerPixelLon > 1e-6f) ? (1.0f / kmPerPixelLon) : 0.0f;
     }
   } // handleBeginColumn
 
@@ -265,9 +267,9 @@ public:
 
     if (myDoTilt && myShiTilt) {
       const float deltaHtKm = heights[z] - heights[0];
-      const int di      = static_cast<int>((mySlopeS * deltaHtKm + 0.5f) * myPixelsPerKmLat);
-      const int dj      = static_cast<int>((mySlopeE * deltaHtKm + 0.5f) * myPixelsPerKmLon);
-      const float pTilt = it->getRelativeValue(dj, di, 0);
+      const int di          = static_cast<int>(std::lround(mySlopeS * deltaHtKm * myPixelsPerKmLat));
+      const int dj          = static_cast<int>(std::lround(mySlopeE * deltaHtKm * myPixelsPerKmLon));
+      const float pTilt     = it->getRelativeValue(dj, di, 0);
       if (pTilt != Constants::DataUnavailable) {
         myHasTiltAvailable = true;
       }

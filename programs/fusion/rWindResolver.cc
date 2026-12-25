@@ -3,6 +3,7 @@
 #include "rError.h"
 #include "rColorTerm.h"
 #include <cmath>
+#include <limits>
 
 using namespace rapio;
 
@@ -35,6 +36,8 @@ WindStage2Storage::WindStage2Storage(
 void
 WindStage2Storage::RLE()
 {
+  const size_t maxRun = static_cast<size_t>(std::numeric_limits<short>::max());
+
   for (size_t z = 0; z < myDimensions[2]; z++) {
     for (size_t y = 0; y < myDimensions[1]; y++) {
       for (size_t x = 0; x < myDimensions[0]; x++) {
@@ -44,7 +47,7 @@ WindStage2Storage::RLE()
           size_t starty = y;
           size_t startz = z;
           size_t length = 1;
-          while (x + 1 < myDimensions[0]) {
+          while ((x + 1 < myDimensions[0]) && (length < maxRun)) {
             if (myMissingSet.get13D(x + 1, y, z)) {
               ++x;
               ++length;
@@ -115,9 +118,12 @@ WindVolumeValueIO::initForSend(
 void
 WindVolumeValueIO::add(VolumeValue * vvp, short x, short y, short z, size_t partIndex)
 {
-  if (partIndex < myStorage.size()) {
-    myStorage[partIndex]->add(vvp, x, y, z);
+  if (partIndex >= myStorage.size()) {
+    throw RAPIOException(
+      fmt::format("WindVolumeValueIO index {} exceeds storage partition count {}.", partIndex, myStorage.size())
+    );
   }
+  myStorage[partIndex]->add(vvp, x, y, z);
 }
 
 void

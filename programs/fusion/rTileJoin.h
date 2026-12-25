@@ -12,16 +12,24 @@ public:
   TileJoinDatabaseEntry(){ }
 
   /** Create an entry */
-  TileJoinDatabaseEntry(int partitionSize, Time t)
+  TileJoinDatabaseEntry(int partitionSize, Time t,
+    const std::string& typeName = "", const std::string& subType = "")
   {
-    myLatLonGrids.resize(partitionSize);
-    myTime = t;
+    if (partitionSize > 0) {
+      myLatLonGrids.resize(static_cast<size_t>(partitionSize));
+    }
+    myTime     = t;
+    myTypeName = typeName;
+    mySubType  = subType;
   }
 
   /** Are we full...do we have a LatLonGrid for each partition location? */
   bool
-  full()
+  full() const
   {
+    if (myLatLonGrids.empty()) {
+      return false;
+    }
     // Check if we're full
     for (auto p:myLatLonGrids) {
       if (p == nullptr) { return false; }
@@ -33,6 +41,11 @@ public:
   bool
   add(std::shared_ptr<LatLonGrid> l, size_t partNumber)
   {
+    if (partNumber >= myLatLonGrids.size()) {
+      fLogSevere("TileJoinDatabaseEntry: partition index {} out of range (size {})",
+        partNumber, myLatLonGrids.size());
+      return false;
+    }
     // Double up probably a bug...
     const bool exists = (myLatLonGrids[partNumber] != nullptr);
 
@@ -49,6 +62,20 @@ public:
   getTime() const
   {
     return myTime;
+  }
+
+  /** Get our product type name */
+  const std::string&
+  getTypeName() const
+  {
+    return myTypeName;
+  }
+
+  /** Get our product subtype */
+  const std::string&
+  getSubType() const
+  {
+    return mySubType;
   }
 
   /** Test print  */
@@ -68,6 +95,12 @@ public:
 
   /** Store time we reference */
   Time myTime;
+
+  /** Product typename for this entry */
+  std::string myTypeName;
+
+  /** Product subtype for this entry */
+  std::string mySubType;
 };
 
 /** Database to store incoming tile data/information */
@@ -89,9 +122,13 @@ public:
   bool
   add(std::shared_ptr<LatLonGrid> l, std::string& databaseKey);
 
-  /** Get a list of expired keys given a time */
+  /** Get a list of expired keys given a time, sorted oldest first */
   std::vector<std::string>
   getExpiredKeys(const Time& t);
+
+  /** Get partial keys for the same product older than beforeTime, sorted oldest first */
+  std::vector<std::string>
+  getOlderKeys(const std::string& typeName, const std::string& subType, const Time& beforeTime) const;
 
   /** Write given entry key to output and drop the entry */
   void
@@ -118,7 +155,7 @@ class TileJoinAlg : public rapio::RAPIOAlgorithm {
 public:
 
   /** Create tile algorithm */
-  TileJoinAlg(){ };
+  TileJoinAlg() : myIsSetup(false) { };
 
   /** Declare all algorithm command line plugins */
   virtual void
@@ -159,5 +196,8 @@ protected:
 
   /** The Database of tiles we hold onto */
   std::shared_ptr<TileJoinDatabase> myTileJoinDatabase;
+
+  /** Whether firstSetup() has completed for this instance */
+  bool myIsSetup;
 };
 }

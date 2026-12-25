@@ -2,11 +2,17 @@
 #include "rProcessTimer.h"
 #include "rArith.h"
 
+#include <algorithm>
+
 using namespace rapio;
 
 void
 FusionDatabase::ingestNewData(std::shared_ptr<BinaryTable> data, time_t cutoff, size_t& missingcounter, size_t& points, size_t& total)
 {
+  if (!data) {
+    return;
+  }
+
   ProcessTimer timer("Ingest Source");
   
   auto windTable   = std::dynamic_pointer_cast<WindBinaryTable>(data);
@@ -45,38 +51,52 @@ FusionDatabase::ingestNewData(std::shared_ptr<BinaryTable> data, time_t cutoff, 
 
   // These will now safely generate the correctly typed and correctly sized PayloadSourceList
   auto radarPtr = getSourceList(name);
+  if (!radarPtr) {
+    return;
+  }
   auto& radar   = *radarPtr;
-  radar.myTime  = dataTime;
-  const time_t t = radar.myTime.getSecondsSinceEpoch();
+  const time_t t = dataTime.getSecondsSinceEpoch();
+  if (dataTime > radar.myTime) {
+    radar.myTime = dataTime;
+  }
 
   auto newSourcePtr = getNewSourceList("newone");
   auto& newSource   = *newSourcePtr;
   myHaves.clearAllBits();
 
-  missingcounter = 0;
-  points         = 0;
-  total          = 0;
+  missingcounter         = 0;
+  points                 = 0;
+  total                  = 0;
+  size_t outOfRangeCount = 0;
+
+  const long offX = static_cast<long>(myOffsetX);
+  const long offY = static_cast<long>(myOffsetY);
+  const long endX = offX + static_cast<long>(myNumX);
+  const long endY = offY + static_cast<long>(myNumY);
 
   // 3. INGESTION
   if (windTable) {
     auto payloadSource = std::static_pointer_cast<PayloadSourceList<5>>(newSourcePtr);
-    short x, y;
-    char z;
     const size_t valSize = windTable->getValueSize();
 
     for (size_t i = 0; i < valSize; ++i) {
       total++;
-      x = windTable->myXs[i] + xBase;
-      y = windTable->myYs[i] + yBase;
-      z = windTable->myZs[i];
+      const long gx = static_cast<long>(windTable->myXs[i]) + xBase;
+      const long gy = static_cast<long>(windTable->myYs[i]) + yBase;
+      const long gz = static_cast<long>(windTable->myZs[i]);
 
-      if ((static_cast<size_t>(x) >= myNumX) ||
-          (static_cast<size_t>(y) >= myNumY) ||
-          (static_cast<size_t>(z) >= myNumZ))
-      {
-        fLogSevere("Getting stage2 x,y,z values out of range of current grid: {}, {}, {} and ({}, {}, {})", 
-                   x, y, z, myNumX, myNumY, myNumZ);
-        break;
+      if ((gx < offX) || (gy < offY) || (gz < 0)) {
+        outOfRangeCount++;
+        continue;
+      }
+
+      const size_t lx = static_cast<size_t>(gx - offX);
+      const size_t ly = static_cast<size_t>(gy - offY);
+      const size_t lz = static_cast<size_t>(gz);
+
+      if ((lx >= myNumX) || (ly >= myNumY) || (lz >= myNumZ)) {
+        outOfRangeCount++;
+        continue;
       }
 
       std::array<float, 5> payload = {
@@ -87,61 +107,80 @@ FusionDatabase::ingestNewData(std::shared_ptr<BinaryTable> data, time_t cutoff, 
         windTable->myP2[i]
       };
 
-      payloadSource->addObservation(x, y, z, payload, t);
-      myHaves.set13D(x, y, z);
+      payloadSource->addObservation(static_cast<short>(lx), static_cast<short>(ly), static_cast<char>(lz), payload, t);
+      myHaves.set13D(lx, ly, lz);
       points++;
     }
 
     const size_t missSize = windTable->getMissingSize();
     for (size_t i = 0; i < missSize; ++i) {
-      short startX = windTable->myXMissings[i] + xBase;
-      short startY = windTable->myYMissings[i] + yBase;
-      char startZ  = windTable->myZMissings[i];
-      short length = windTable->myLMissings[i];
+      const long startX = static_cast<long>(windTable->myXMissings[i]) + xBase;
+      const long startY = static_cast<long>(windTable->myYMissings[i]) + yBase;
+      const long startZ = static_cast<long>(windTable->myZMissings[i]);
+      const long length = static_cast<long>(windTable->myLMissings[i]);
 
-      // CRITICAL NEW BOUNDS CHECKS
-      if (static_cast<size_t>(startY) >= myNumY || static_cast<size_t>(startZ) >= myNumZ) {
-          continue;
+      if (length <= 0) {
+        continue;
+      }
+      if ((startY < offY) || (startY >= endY) || (startZ < 0) || (static_cast<size_t>(startZ) >= myNumZ)) {
+        continue;
       }
 
-      for (short l = 0; l < length; ++l) {
-        short curX = startX + l;
-        if (static_cast<size_t>(curX) < myNumX) {
-          addMissing(newSource, curX, startY, startZ, t, dataNoMissingSet);
-          missingcounter++;
-        }
+      const long clipStartX = std::max(startX, offX);
+      const long clipEndX   = std::min(startX + length, endX);
+      if (clipStartX >= clipEndX) {
+        continue;
+      }
+
+      const size_t ly = static_cast<size_t>(startY - offY);
+      const size_t lz = static_cast<size_t>(startZ);
+      for (long curX = clipStartX; curX < clipEndX; ++curX) {
+        const size_t lx = static_cast<size_t>(curX - offX);
+        addMissing(newSource, lx, ly, lz, t, dataNoMissingSet);
+        missingcounter++;
       }
     }
 
   } else if (fusionTable) {
     auto payloadSource = std::static_pointer_cast<PayloadSourceList<2>>(newSourcePtr);
     float v, w;
-    short x, y, z;
+    short rawX, rawY, rawZ;
     
-    while (fusionTable->get(v, w, x, y, z)) {
+    while (fusionTable->get(v, w, rawX, rawY, rawZ)) {
       total++;
-      x += xBase;
-      y += yBase;
-      
-      if ((static_cast<size_t>(x) >= myNumX) ||
-          (static_cast<size_t>(y) >= myNumY) ||
-          (static_cast<size_t>(z) >= myNumZ))
-      {
-        fLogSevere("Getting stage2 x,y,z values out of range of current grid: {}, {}, {} and ({}, {}, {})", 
-                   x, y, z, myNumX, myNumY, myNumZ);
-        break;
+      const long gx = static_cast<long>(rawX) + xBase;
+      const long gy = static_cast<long>(rawY) + yBase;
+      const long gz = static_cast<long>(rawZ);
+
+      if ((gx < offX) || (gy < offY) || (gz < 0)) {
+        outOfRangeCount++;
+        continue;
+      }
+
+      const size_t lx = static_cast<size_t>(gx - offX);
+      const size_t ly = static_cast<size_t>(gy - offY);
+      const size_t lz = static_cast<size_t>(gz);
+
+      if ((lx >= myNumX) || (ly >= myNumY) || (lz >= myNumZ)) {
+        outOfRangeCount++;
+        continue;
       }
       
       if (v == Constants::MissingData) {
-        addMissing(newSource, x, y, z, t, dataNoMissingSet);
+        addMissing(newSource, lx, ly, lz, t, dataNoMissingSet);
         missingcounter++;
       } else {
         std::array<float, 2> payload = {v, w};
-        payloadSource->addObservation(x, y, z, payload, t);
-        myHaves.set13D(x, y, z);
+        payloadSource->addObservation(static_cast<short>(lx), static_cast<short>(ly), static_cast<char>(lz), payload, t);
+        myHaves.set13D(lx, ly, lz);
         points++;
       }
     }
+  }
+
+  if (outOfRangeCount > 0) {
+    fLogSevere("Skipped {} out-of-range stage2 observation(s) for {} (db size {}x{}x{}, offset {},{})",
+      outOfRangeCount, name, myNumX, myNumY, myNumZ, myOffsetX, myOffsetY);
   }
 
   fLogInfo("{}", timer);

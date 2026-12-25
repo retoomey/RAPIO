@@ -2,6 +2,7 @@
 #include "rFusion1.h"
 #include "rBitset.h"
 #include "rColorTerm.h"
+#include <limits>
 
 using namespace rapio;
 
@@ -9,6 +10,7 @@ void
 Stage2Storage::RLE()
 {
   size_t counter = 0;
+  const size_t maxRun = static_cast<size_t>(std::numeric_limits<short>::max());
 
   for (size_t z = 0; z < myDimensions[2]; z++) {
     for (size_t y = 0; y < myDimensions[1]; y++) {
@@ -20,7 +22,7 @@ Stage2Storage::RLE()
           size_t starty = y;
           size_t startz = z;
           size_t length = 1;
-          while (x + 1 < myDimensions[0]) {
+          while ((x + 1 < myDimensions[0]) && (length < maxRun)) {
             auto value = myMissingSet.get13D(x + 1, y, z);
             if (value) {
               ++x;

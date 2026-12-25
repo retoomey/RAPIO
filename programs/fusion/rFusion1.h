@@ -70,7 +70,7 @@ public:
   readCoverageMask();
 
   /** Process a new incoming RadialSet */
-  void
+  bool
   processRadialSet(std::shared_ptr<RadialSet> r);
 
   /** Process a single height layer */
@@ -137,10 +137,10 @@ protected:
   std::string myWriteOutputUnits;
 
   /** Write lat lon subgrid vs full grid (typically radar box vs CONUS) */
-  bool myWriteSubgrid;
+  bool myWriteSubgrid = false;
 
   /** Apply Lak's moving average radial set prefilter  */
-  bool myUseLakSmoothing;
+  bool myUseLakSmoothing = false;
 
   /** Volume alg */
   std::string myVolumeAlg;
@@ -158,7 +158,10 @@ protected:
 
   /** Throttle skip counter to avoid IO spamming during testing.
   * The good news is we're too fast for the current pipeline. */
-  size_t myThrottleCount;
+  size_t myThrottleCount = 1;
+
+  /** Per-instance CAPPI write counter for -throttle */
+  size_t myCAPPIWriteCount = 0;
 
   /** Cached set of LatLonGrids */
   std::shared_ptr<LLHGridN2D> myLLGCache;
@@ -172,27 +175,30 @@ protected:
   Bitset myMask;
 
   /** Do we have a mask? */
-  bool myHaveMask;
+  bool myHaveMask = false;
 
   /** How many data files have come in since a process volume? */
-  size_t myDirty;
+  size_t myDirty = 0;
 
   /** The partition info we're using */
   PartitionInfo myPartitionInfo;
 
   /** Are we using a roster setup? */
-  bool myUseRoster;
+  bool myUseRoster = false;
 
   /** Global stage1 Weight multiplier */
-  float myWeight;
+  float myWeight = 1.0f;
 
   /** Global sigma value */
-  float mySigmaWeight;
+  float mySigmaWeight = 50.0f;
 
   /** Skip missing values in output? */
-  bool myNoMissing;
+  bool myNoMissing = false;
 
   /** Output after every tilt, not on time range */
-  bool myEveryTilt;
+  bool myEveryTilt = false;
+
+  /** Per-instance guard for firstDataSetup() */
+  bool mySetupDone = false;
 };
 }

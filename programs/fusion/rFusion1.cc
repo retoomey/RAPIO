@@ -160,12 +160,13 @@ RAPIOFusionOneAlg::processOptions(RAPIOOptions& o)
   myWriteOutputUnits = "Dimensionless"; // will get from first radialset units
   myWriteSubgrid     = o.getBoolean("subgrid");
   myUseLakSmoothing  = o.getBoolean("presmooth");
-  myThrottleCount    = o.getInteger("throttle");
-  if (myThrottleCount > 10) {
-    myThrottleCount = 10;
-  } else if (myThrottleCount < 1) {
-    myThrottleCount = 1;
+  int throttle = o.getInteger("throttle");
+  if (throttle > 10) {
+    throttle = 10;
+  } else if (throttle < 1) {
+    throttle = 1;
   }
+  myThrottleCount = static_cast<size_t>(throttle);
   myRangeKMs = o.getFloat("rangekm");
   if (myRangeKMs < 50) {
     myRangeKMs = 50;
@@ -345,11 +346,9 @@ void
 RAPIOFusionOneAlg::firstDataSetup(std::shared_ptr<RadialSet> r, const std::string& radarName,
   const std::string& typeName)
 {
-  static bool setup = false;
+  if (mySetupDone) { return; }
 
-  if (setup) { return; }
-
-  setup = true;
+  mySetupDone = true;
   fLogInfo("{}{}---Initial Startup---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
 
   // Radar center coordinates
@@ -516,16 +515,20 @@ RAPIOFusionOneAlg::readCoverageMask()
   }
 } // RAPIOFusionOneAlg::readCoverageMask
 
-void
+bool
 RAPIOFusionOneAlg::processRadialSet(std::shared_ptr<RadialSet> r)
 {
+  if (r == nullptr) {
+    return false;
+  }
+
   fLogInfo("{}{}---RadialSet---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
   // Need a radar name in data to handle it currently
   std::string name = "UNKNOWN";
 
   if (!r->getString("radarName-value", name)) {
     fLogSevere("No radar name found in RadialSet, ignoring data");
-    return;
+    return false;
   }
 
   // Get the radar name and typename from this RadialSet.
@@ -543,7 +546,7 @@ RAPIOFusionOneAlg::processRadialSet(std::shared_ptr<RadialSet> r)
   // all the setup for each radar/moment.  Which we 'could' do later maybe
   if ((myRadarName != name) || (myTypeName != aTypeName)) {
     fLogSevere("We are linked to '{}-{}', ignoring radar/typename '{}-{}'", myRadarName, myTypeName, name, aTypeName);
-    return;
+    return false;
   }
 
   // Update the range/coverage file for us so Roster knows we're active radar
@@ -574,6 +577,11 @@ RAPIOFusionOneAlg::processRadialSet(std::shared_ptr<RadialSet> r)
   r->setID(keycounter);
   // fLogDebug("RadialSet short key: {}", (int) keycounter);
 
+  if (!myElevationVolume) {
+    fLogSevere("Fusion1: elevation volume not initialized, ignoring RadialSet.");
+    return false;
+  }
+
   // Always add to elevation volume
   myElevationVolume->addDataType(r);
 
@@ -590,31 +598,24 @@ RAPIOFusionOneAlg::processRadialSet(std::shared_ptr<RadialSet> r)
     myTerrainBlockage->calculateTerrainPerGate(r);
     fLogInfo("{}", terrain);
   }
+
+  return true;
 } // RAPIOFusionOneAlg::processRadialSet
 
 void
 RAPIOFusionOneAlg::processNewData(rapio::RAPIOData& d)
 {
   // Look for any data the system knows how to read...
-  // auto r = d.datatype<rapio::DataType>();
   auto r = d.datatype<rapio::RadialSet>();
 
   if (r != nullptr) {
-    processRadialSet(r);
-
-    // Per incoming tilt triggering.  Issue here is if we get a 'burst'
-    // say with a full Canada volume then we do a silly amount of
-    // duplicate processing since tilts overlap in effective output.
-    // So instead, we'll try waiting for a heartbeat...
-    // FIXME: note that archive won't work properly.  I'm really leaning
-    // towards removal of realtime flags and doing the simulation technique
-    // const Time rTime   = r->getTime();
-    // processVolume(rTime);
-    myDirty++;
-  }
-  // Output now on the every tilt option.  We're ignoring heartbeats
-  if (myEveryTilt) {
-    processVolume(r->getTime());
+    if (processRadialSet(r)) {
+      myDirty++;
+      // Output now on the every tilt option.  We're ignoring heartbeats
+      if (myEveryTilt) {
+        processVolume(r->getTime());
+      }
+    }
   }
 }
 
@@ -788,7 +789,7 @@ RAPIOFusionOneAlg::processHeightLayer(size_t layer,
         if (myHaveMask) {
           size_t mi = myMask.getIndex3D(x, y, layer);
           if (!myMask.get1(mi)) {
-            gridtest[y][x] = 50;
+            gridtest[y][x] = Constants::DataUnavailable;
             maskSkipped++;
             continue;
           }
@@ -848,12 +849,11 @@ RAPIOFusionOneAlg::processHeightLayer(size_t layer,
   // Write debugging 2D LatLonGrid for layer (post entire layer processing)
   //
   if (writeLLG) {
-    static int writeCount = 0;
-    if (++writeCount >= static_cast<int>(myThrottleCount)) {
+    if (++myCAPPIWriteCount >= myThrottleCount) {
       output->setTime(rTime);
       writeOutputCAPPI(output);
+      myCAPPIWriteCount = 0;
     }
-    writeCount = 0;
   }
 
   // --------------------------------------------------------
@@ -873,6 +873,11 @@ RAPIOFusionOneAlg::processVolume(const Time rTime)
 {
   // Don't do anything unless we got some new data since last time
   if (myDirty < 1) { return; }
+
+  if (!myElevationVolume || !myResolver || !myLLGCache || !mySinCosCache) {
+    fLogSevere("Fusion1: volume/resolver not initialized yet.");
+    return;
+  }
 
   // Read the coverage mask (in real time it could change due to radars up/down)
   readCoverageMask();
@@ -926,8 +931,9 @@ RAPIOFusionOneAlg::processVolume(const Time rTime)
       stage2IO->send(this, rTime, myWriteStage2Name);
     }
   }
-} // RAPIOFusionOneAlg::processNewData
+} // RAPIOFusionOneAlg::processVolume
 
+#ifndef RAPIO_NO_MAIN
 int
 main(int argc, char * argv[])
 {
@@ -936,3 +942,4 @@ main(int argc, char * argv[])
 
   alg.executeFromArgs(argc, argv);
 }
+#endif

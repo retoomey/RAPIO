@@ -139,7 +139,10 @@ public:
 template <typename T>
 class ObservationManager {
 public:
+  static constexpr size_t kMaxSources = (size_t(1) << SOURCE_KEY_BITS);
+
   size_t getPayloadSize() const { return myLockedPayloadSize; }
+  size_t getSourceCount() const { return myObservationMap.size(); }
 
   bool lockPayloadSize(size_t incomingSize) {
     if (myLockedPayloadSize == 0) {
@@ -157,6 +160,11 @@ public:
     }
     T newKey;
     if (myAvailableKeys.empty()) {
+      if (static_cast<size_t>(myNextKey) >= kMaxSources) {
+        fLogSevere("ObservationManager: maximum source capacity ({}) reached; cannot register '{}'",
+          kMaxSources, name);
+        return nullptr;
+      }
       newKey = myNextKey++;
     } else {
       newKey = *myAvailableKeys.begin();
@@ -201,11 +209,14 @@ protected:
 
 class FusionDatabase {
 public:
-  FusionDatabase(size_t x, size_t y, size_t z) : myNumX(x), myNumY(y), myNumZ(z), myXYZs({ x, y, z }), myHaves({ x, y, z }), myMissings(x * y * z) {
-    for (size_t i = 0; i < myMissings.size(); ++i) {
-      myMissings[i] = std::numeric_limits<time_t>::min();
-    }
-  };
+  FusionDatabase(size_t x, size_t y, size_t z)
+    : FusionDatabase(x, y, z, 0, 0) {}
+
+  FusionDatabase(size_t x, size_t y, size_t z, size_t offsetX, size_t offsetY)
+    : myNumX(x), myNumY(y), myNumZ(z),
+      myOffsetX(offsetX), myOffsetY(offsetY),
+      myHaves({ x, y, z }),
+      myMissings(x * y * z, std::numeric_limits<time_t>::min()) {}
 
   void ingestNewData(std::shared_ptr<BinaryTable> data, time_t cutoff, size_t& missingcounter, size_t& points, size_t& total);
   
@@ -214,8 +225,8 @@ public:
   }
   
   std::shared_ptr<SourceListBase> getNewSourceList(const std::string& name) {
-    if (myObservationManager.getPayloadSize() == 5) return std::make_shared<PayloadSourceList<5>>(name, -1, myNumZ);
-    return std::make_shared<PayloadSourceList<2>>(name, -1, myNumZ);
+    if (myObservationManager.getPayloadSize() == 5) return std::make_shared<PayloadSourceList<5>>(name, 0, myNumZ);
+    return std::make_shared<PayloadSourceList<2>>(name, 0, myNumZ);
   }
 
   void addMissing(SourceListBase& fromSource, size_t x, size_t y, size_t z, time_t time, bool dataNoMissingSet);
@@ -226,23 +237,31 @@ public:
   ObservationManager<short>& getObservationManager() { return myObservationManager; }
   const Bitset1& getHaves() const { return myHaves; }
   const std::vector<time_t>& getMissings() const { return myMissings; }
+  size_t getNumX() const { return myNumX; }
+  size_t getNumY() const { return myNumY; }
+  size_t getNumZ() const { return myNumZ; }
+  size_t getOffsetX() const { return myOffsetX; }
+  size_t getOffsetY() const { return myOffsetY; }
 
 protected:
 
-  /** Size in X of entire database */
+  /** Size in X of this database (clipped to partition if tiled) */
   size_t myNumX;
 
-  /** Size in Y of entire database */
+  /** Size in Y of this database (clipped to partition if tiled) */
   size_t myNumY;
 
-  /** Size in Z of entire database */
+  /** Size in Z of this database */
   size_t myNumZ;
+
+  /** Global X offset of this database's origin */
+  size_t myOffsetX;
+
+  /** Global Y offset of this database's origin */
+  size_t myOffsetY;
 
   /** Observation manager handling a list of named sources */
   ObservationManager<short> myObservationManager;
-
-  /** My xyz back reference list/tree */
-  DimensionMapper myXYZs;
 
   /** My have marked array (bits) */
   Bitset1 myHaves;

@@ -121,7 +121,7 @@ class RAPIOPointCloudAlg : public rapio::RAPIOAlgorithm {
 public:
 
   /** Create tile algorithm */
-  RAPIOPointCloudAlg() : myDirty(0){ };
+  RAPIOPointCloudAlg() = default;
 
   /** Declare all algorithm command line plugins */
   virtual void
@@ -157,7 +157,7 @@ protected:
   bufferToRadialSet(std::shared_ptr<RadialSet> r);
 
   /** Process a new incoming RadialSet */
-  void
+  bool
   processRadialSet(std::shared_ptr<RadialSet> r);
 
   /** Write the current collected data.  This clears all buffered
@@ -196,14 +196,14 @@ protected:
   std::string myWriteOutputUnits;
 
   /** Radar range */
-  LengthKMs myRangeKMs;
+  LengthKMs myRangeKMs = 460.0;
 
   /** Throttle skip counter to avoid IO spamming during testing.
   * The good news is we're too fast for the current pipeline. */
-  size_t myThrottleCount;
+  size_t myThrottleCount = 1;
 
   /** How many data files have come in since a process volume? */
-  size_t myDirty;
+  size_t myDirty = 0;
 
   // Table columns: FIXME: Could put all into a class, but for now
   // we will just have a vector per 'column'
@@ -231,6 +231,9 @@ protected:
   std::vector<float> myZs;
 
   /** Output after every tilt, not on time range */
-  bool myEveryTilt;
+  bool myEveryTilt = false;
+
+  /** Per-instance guard for firstDataSetup() */
+  bool mySetupDone = false;
 };
 }

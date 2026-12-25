@@ -79,20 +79,19 @@ RobertLinear1Resolver::calc(VolumeValue * vvp)
       // v = myUnavailable; // 00
     }
   }
-  // Make values unavailable if cumulative blockage is over 50%
-  // FIXME: Could be configurable
-  if (vv.getUpperValue().getTerrainCBBPercent() > .50) {
+  // Make values unavailable if layer was not queried, cumulative blockage is over 50%,
+  // or elevation layer bottom hits terrain.
+  if (!haveUpper ||
+    (vv.getUpperValue().getTerrainCBBPercent() > 0.50) ||
+    vv.getUpperValue().getTerrainBeamHitBottom())
+  {
     vv.getUpperValue().value = myUnavailable;
   }
-  if (vv.getLowerValue().getTerrainCBBPercent() > .50) {
+  if (!haveLower ||
+    (vv.getLowerValue().getTerrainCBBPercent() > 0.50) ||
+    vv.getLowerValue().getTerrainBeamHitBottom())
+  {
     vv.getLowerValue().value = myUnavailable;
-  }
-  // Make values unavailable if elevation layer bottom hits terrain
-  if (vv.getLowerValue().getTerrainBeamHitBottom()) {
-    vv.getLowerValue().value = myUnavailable;
-  }
-  if (vv.getUpperValue().getTerrainBeamHitBottom()) {
-    vv.getUpperValue().value = myUnavailable;
   }
 
 
@@ -102,18 +101,17 @@ RobertLinear1Resolver::calc(VolumeValue * vvp)
   const double& lValue = vv.getLowerValue().value;
   const double& uValue = vv.getUpperValue().value;
 
-  if (Constants::isGood(lValue) && Constants::isGood(uValue)) {
-    // Linear interpolate using heights.  With two values we can do interpolation
-    // between the values always, either linear or exponential
-    double wt = (vv.getAtHeightKMs() - vv.getLowerValue().heightKMs) / (upperHeightKMs - vv.getUpperValue().heightKMs);
-    if (wt < 0) { wt = 0; } else if (wt > 1) { wt = 1; }
+  if (haveLower && haveUpper && Constants::isGood(lValue) && Constants::isGood(uValue)) {
+    // Linear interpolate using heights between lower and upper beam centers.
+    const double dh = vv.getUpperValue().heightKMs - vv.getLowerValue().heightKMs;
+    double wt = (dh > 0.0) ? ((vv.getAtHeightKMs() - vv.getLowerValue().heightKMs) / dh) : 0.5;
+    if (wt < 0.0) { wt = 0.0; } else if (wt > 1.0) { wt = 1.0; }
     const double nwt = (1.0 - wt);
 
-    const double lTerrain = lValue * (1 - vv.getLowerValue().getTerrainCBBPercent());
-    const double uTerrain = uValue * (1 - vv.getUpperValue().getTerrainCBBPercent());
+    const double lTerrain = lValue * (1.0 - vv.getLowerValue().getTerrainCBBPercent());
+    const double uTerrain = uValue * (1.0 - vv.getUpperValue().getTerrainCBBPercent());
 
-    // v = (0.5 + nwt * lValue + wt * uValue);
-    v = (0.5 + nwt * lTerrain + wt * uTerrain);
+    v = (nwt * lTerrain) + (wt * uTerrain);
   } else if (inLowerBeamwidth) {
     if (Constants::isGood(lValue)) {
       const double lTerrain = lValue * (1 - vv.getLowerValue().getTerrainCBBPercent());

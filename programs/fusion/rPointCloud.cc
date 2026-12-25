@@ -6,6 +6,8 @@
 #include "rColorTerm.h"
 #include "rProcessTimer.h"
 
+#include <cmath>
+
 using namespace rapio;
 
 void
@@ -86,11 +88,9 @@ void
 RAPIOPointCloudAlg::firstDataSetup(std::shared_ptr<RadialSet> r, const std::string& radarName,
   const std::string& typeName)
 {
-  static bool setup = false;
+  if (mySetupDone) { return; }
 
-  if (setup) { return; }
-
-  setup = true;
+  mySetupDone = true;
   fLogInfo("{}{}---Initial Startup---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
 
   // Radar center coordinates
@@ -150,49 +150,54 @@ RAPIOPointCloudAlg::bufferToRadialSet(std::shared_ptr<RadialSet> r)
   auto& rad         = *r;
   const size_t size = myValues.size();
 
+  const size_t pointsDim = rad.getDims().size();
   rad.addDim("Points", size);
 
   // I'm just storing in RadialSet to group it all for a debugging output if needed,
   // and arrays are arrays so eh.
-  auto& vs = rad.addFloat1DRef("Values", myWriteOutputUnits, { 2 });
+  auto& vs = rad.addFloat1DRef("Values", myWriteOutputUnits, { pointsDim });
 
   std::copy(myValues.begin(), myValues.end(), vs.data());
   myValues.clear();
 
-  auto& lats = rad.addFloat1DRef("Latitude", "Degrees", { 2 });
+  auto& lats = rad.addFloat1DRef("Latitude", "Degrees", { pointsDim });
 
   std::copy(myLatDegs.begin(), myLatDegs.end(), lats.data());
   myLatDegs.clear();
 
-  auto& lons = rad.addFloat1DRef("Longitude", "Degrees", { 2 });
+  auto& lons = rad.addFloat1DRef("Longitude", "Degrees", { pointsDim });
 
   std::copy(myLonDegs.begin(), myLonDegs.end(), lons.data());
   myLonDegs.clear();
 
-  auto& hts = rad.addFloat1DRef("Heights", "Km", { 2 });
+  auto& hts = rad.addFloat1DRef("Heights", "Km", { pointsDim });
 
   std::copy(myHeightsKMs.begin(), myHeightsKMs.end(), hts.data());
   myHeightsKMs.clear();
 
-  auto& xs = rad.addFloat1DRef("UX", "Dimensionless", { 2 });
+  auto& xs = rad.addFloat1DRef("UX", "Dimensionless", { pointsDim });
 
   std::copy(myXs.begin(), myXs.end(), xs.data());
   myXs.clear();
 
-  auto& ys = rad.addFloat1DRef("UY", "Dimensionless", { 2 });
+  auto& ys = rad.addFloat1DRef("UY", "Dimensionless", { pointsDim });
 
   std::copy(myYs.begin(), myYs.end(), ys.data());
   myYs.clear();
 
-  auto& zs = rad.addFloat1DRef("UZ", "Dimensionless", { 2 });
+  auto& zs = rad.addFloat1DRef("UZ", "Dimensionless", { pointsDim });
 
   std::copy(myZs.begin(), myZs.end(), zs.data());
   myZs.clear();
 } // RAPIOPointCloudAlg::bufferToRadialSet
 
-void
+bool
 RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
 {
+  if (r == nullptr) {
+    return false;
+  }
+
   fLogInfo("{}{}---RadialSet---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
 
   auto& rad = *r;
@@ -202,7 +207,7 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
 
   if (!rad.getString("radarName-value", name)) {
     fLogSevere("No radar name found in RadialSet, ignoring data");
-    return;
+    return false;
   }
 
   // Get the radar name and typename from this RadialSet.
@@ -220,7 +225,12 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
   // all the setup for each radar/moment.  Which we 'could' do later maybe
   if ((myRadarName != name) || (myTypeName != aTypeName)) {
     fLogSevere("We are linked to '{}-{}', ignoring radar/typename '{}-{}')", myRadarName, myTypeName, name, aTypeName);
-    return;
+    return false;
+  }
+
+  if (!myElevationVolume) {
+    fLogSevere("PointCloud: elevation volume not initialized, ignoring RadialSet.");
+    return false;
   }
 
   // Always add to elevation volume
@@ -247,10 +257,7 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
   auto stationLatDegs = myRadarCenter.getLatitudeDeg();
   auto stationLonDegs = myRadarCenter.getLongitudeDeg();
   auto rHtKMs         = myRadarCenter.getHeightKM();
-  const float RAD     = 0.01745329251f;
   const double earthR = 6370949.0;
-  const auto rLatRad  = RAD * stationLatDegs;
-  const auto rLonRad  = RAD * stationLonDegs;
 
   const bool haveTerrain = rad.haveTerrain();
 
@@ -272,11 +279,8 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
   // size_t at = 0;
 
   for (size_t radial = 0; radial < radials; ++radial) {
-    LengthKMs distanceKMs = firstGateKMs;
     for (size_t g = 0; g < gates; ++g) {
-      LengthKMs oHtKMs;
-      AngleDegs oLatDeg, oLonDeg;
-
+      const LengthKMs distanceKMs = firstGateKMs + (static_cast<LengthKMs>(g) * gwKMs);
 
       // --------------------------------------------
       // Any non-good values, we skip...
@@ -290,7 +294,7 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
       // Any gates where beam bottom hits terrain, we skip
       // I'm just making this assumption from fusion
       //
-      const bool beamHitBottom = haveTerrain ? (rad.getTerrainBeamBottomHitRef()[radial][g] != 0) : 0.0;
+      const bool beamHitBottom = haveTerrain ? (rad.getTerrainBeamBottomHitRef()[radial][g] != 0) : false;
       if (beamHitBottom) {
         continue;
       }
@@ -302,28 +306,42 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
       }
 
       // --------------------------------------------
-      // Project Azimuth/Range to the Lat Lon Location
+      // Project Azimuth/Range to the Lat Lon Location (height returned is relative to station height)
       // FIXME: Make a cached version of this to improve sampling speed
       // since I'm sure the math duplicates some with same station
+      LengthKMs relHtKMs = 0.0;
+      AngleDegs oLatDeg  = 0.0;
+      AngleDegs oLonDeg  = 0.0;
       Project::BeamPath_AzRangeToLatLon(stationLatDegs, stationLonDegs,
         azs[radial], // azimuth degs
         distanceKMs, // rangeKMs
         elevDegs,
-        oHtKMs,
+        relHtKMs,
         oLatDeg,
         oLonDeg);
 
-      // FIXME: Make part of Project probably
-      // Calculate for the gridbox center point based on radar center
-      const float oLatRad = RAD * oLatDeg;
-      const float oLonRad = RAD * oLonDeg;
-      const float x       = fabs(oLonRad - rLonRad) * earthR; // Arc length in meters
-      const float y       = fabs(oLatRad - rLatRad) * earthR; // Arc length in meters
-      const float z       = fabs(oHtKMs - rHtKMs) * 1000.0;   // Meters
-      const float range   = sqrtf(x * x + y * y + z * z);     // Distance formula
-      const float ux      = x / range;                        // units 'should' cancel so technically we're dimensionless
-      const float uy      = y / range;
-      const float uz      = z / range;
+      const LengthKMs oHtKMs = rHtKMs + relHtKMs;
+
+      double dLonDeg = oLonDeg - stationLonDegs;
+      if (dLonDeg > 180.0) {
+        dLonDeg -= 360.0;
+      } else if (dLonDeg < -180.0) {
+        dLonDeg += 360.0;
+      }
+      const double degToRad  = M_PI / 180.0;
+      const double oLatRad   = oLatDeg * degToRad;
+      const double rLatRad   = stationLatDegs * degToRad;
+      const double midLatRad = 0.5 * (oLatRad + rLatRad);
+      const double x         = (dLonDeg * degToRad) * earthR * std::cos(midLatRad);
+      const double y         = ((oLatDeg - stationLatDegs) * degToRad) * earthR;
+      const double z         = relHtKMs * 1000.0;
+      const double range     = std::sqrt((x * x) + (y * y) + (z * z));
+      if (!(range > 0.0)) {
+        continue;
+      }
+      const float ux = static_cast<float>(x / range);
+      const float uy = static_cast<float>(y / range);
+      const float uz = static_cast<float>(z / range);
 
       // The columns...I actually think they will want time as well to be honest.
       // FIXME: more fields probably for stage2 to use
@@ -335,14 +353,13 @@ RAPIOPointCloudAlg::processRadialSet(std::shared_ptr<RadialSet> r)
       myXs.push_back(ux);
       myYs.push_back(uy);
       myZs.push_back(uz);
-
-      distanceKMs += gwKMs;
     }
   }
   fLogInfo("{}", gateProjection);
 
   // Copy the current buffer into RadialSet. We store a virtual volume of these.
   bufferToRadialSet(r);
+  return true;
 } // RAPIOPointCloudAlg::processRadialSet
 
 void
@@ -353,21 +370,11 @@ RAPIOPointCloudAlg::processNewData(rapio::RAPIOData& d)
   auto r = d.datatype<rapio::RadialSet>();
 
   if (r != nullptr) {
-    // Per incoming tilt triggering.  Issue here is if we get a 'burst'
-    // say with a full Canada volume then we do a silly amount of
-    // duplicate processing since tilts overlap in effective output.
-    // So instead, we'll try waiting for a heartbeat...
-    // FIXME: note that archive won't work properly.  I'm really leaning
-    // towards removal of realtime flags and doing the simulation technique
-    // const Time rTime   = r->getTime();
-    // processVolume(rTime);
-    // Need dirty first in case we try to write after a single radar....
-    myDirty++;
-
-    processRadialSet(r);
-
-    if (myEveryTilt) {
-      writeCollectedData(r->getTime()); // Use radial set time at moment...direct 1 to 1
+    if (processRadialSet(r)) {
+      myDirty++;
+      if (myEveryTilt) {
+        writeCollectedData(r->getTime()); // Use radial set time at moment...direct 1 to 1
+      }
     }
 
     #if 0
@@ -408,6 +415,10 @@ RAPIOPointCloudAlg::writeCollectedData(const Time rTime)
   // Don't do anything unless we got some new data since last time
   if (myDirty < 1) { return; }
   myDirty = 0;
+
+  if (!myElevationVolume) {
+    return;
+  }
 
   // ----------------------------------------------------------------------------
   // Gather all current RadialSets in volume to output
@@ -478,6 +489,7 @@ RAPIOPointCloudAlg::writeCollectedData(const Time rTime)
   // This stuff 'could' be emcapsulated into a class probably.
   if (size < 1) {
     fLogInfo("Skipping writing since we have 0 new rows");
+    return;
   } else {
     fLogInfo("Current row size is: {}", size);
   }
@@ -528,6 +540,7 @@ RAPIOPointCloudAlg::writeCollectedData(const Time rTime)
   writeOutputProduct(myWriteStage2Name, myCollectedData, extraParams);
 } // RAPIOPointCloudAlg::writeCurrentData
 
+#ifndef RAPIO_NO_MAIN
 int
 main(int argc, char * argv[])
 {
@@ -536,3 +549,4 @@ main(int argc, char * argv[])
 
   alg.executeFromArgs(argc, argv);
 }
+#endif

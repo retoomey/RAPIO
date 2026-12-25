@@ -31,7 +31,7 @@ class RAPIOFusionTwoAlg : public rapio::RAPIOAlgorithm {
 public:
 
   /** Create tile algorithm */
-  RAPIOFusionTwoAlg() : myDirty(0){ };
+  RAPIOFusionTwoAlg() : myPrecision(-1.0f), myDirty(0), myIsSetup(false){ };
 
   /** Declare all algorithm command line plugins */
   virtual void
@@ -118,6 +118,9 @@ protected:
 
   /** How many data files have come in since a process volume? */
   size_t myDirty;
+
+  /** Whether firstDataSetup() has completed for this instance */
+  bool myIsSetup;
 
   /** Partition info for our output */
   PartitionInfo myPartitionInfo;

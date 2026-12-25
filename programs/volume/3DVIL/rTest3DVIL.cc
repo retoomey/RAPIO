@@ -81,10 +81,14 @@ main(int /*argc*/, char ** /*argv*/)
   auto testCube = SyntheticCube::createEmptyCube(nx, ny, nz);
   auto& data3D  = testCube->getFloat3DRef();
 
-  // Create a fake storm core at [5][5]
+  // Create a fake storm core at [5][5] (continuous convective column 1-8 km)
   data3D[1][5][5] = 40.0f; // 1km
+  data3D[2][5][5] = 45.0f; // 2km
   data3D[3][5][5] = 50.0f; // 3km
+  data3D[4][5][5] = 52.0f; // 4km
+  data3D[5][5][5] = 55.0f; // 5km
   data3D[6][5][5] = 55.0f; // 6km (Inside the 5000m-8600m VII growth zone!)
+  data3D[7][5][5] = 35.0f; // 7km
   data3D[8][5][5] = 18.0f; // 8km (This should trip the ET18 top-down check)
 
   auto vilAlg = std::make_shared<TestVILAlg>();

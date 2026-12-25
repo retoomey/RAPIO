@@ -126,11 +126,9 @@ RAPIOFusionTwoAlg::createLLGCache(
 void
 RAPIOFusionTwoAlg::firstDataSetup(std::shared_ptr<BinaryTable> data)
 {
-  static bool setup = false;
+  if (!data || myIsSetup) { return; }
 
-  if (setup) { return; }
-
-  setup = true;
+  myIsSetup = true;
   fLogInfo("{}{}---Initial Startup---{}", ColorTerm::green(), ColorTerm::bold(), ColorTerm::reset());
 
   myTypeName = "";
@@ -147,12 +145,15 @@ RAPIOFusionTwoAlg::firstDataSetup(std::shared_ptr<BinaryTable> data)
 
   // Create working LLG cache CAPPI storage per height level
   // This is clipped to the partition we are using.
-  // createLLGCache(myWriteCAPPIName, myWriteOutputUnits, myFullGrid);
-  createLLGCache(myWriteCAPPIName, myWriteOutputUnits, myPartitionInfo.getSelectedPartition());
+  const auto& part = myPartitionInfo.getSelectedPartition();
+  createLLGCache(myWriteCAPPIName, myWriteOutputUnits, part);
 
-  // Finally, create the point cloud database with N observations per point
-  myDatabase = std::make_shared<FusionDatabase>(myFullGrid.getNumX(), myFullGrid.getNumY(), myFullGrid.getNumZ());
-  fLogInfo("Created XYZ array of {}*{}*{} size", myFullGrid.getNumX(), myFullGrid.getNumY(), myFullGrid.getNumZ());
+  // Create the point cloud database clipped to the selected partition bounds
+  myDatabase = std::make_shared<FusionDatabase>(
+    part.getNumX(), part.getNumY(), part.getNumZ(),
+    part.getStartX(), part.getStartY());
+  fLogInfo("Created clipped XYZ array of {}*{}*{} size at offset ({}, {})",
+    part.getNumX(), part.getNumY(), part.getNumZ(), part.getStartX(), part.getStartY());
 } // RAPIOFusionTwoAlg::firstDataSetup
 
 void
@@ -303,9 +304,8 @@ RAPIOFusionTwoAlg::mergeAndWriteOutput(const Time& /*n*/, const Time& p)
   const Time cutoffTime = p - myMaximumHistory;
   const time_t cutoff   = cutoffTime.getSecondsSinceEpoch();
 
-  // fLogSevere("Cut off epoch: {} vs NOW {}", cutoff, Time::CurrentTime().getSecondsSinceEpoch());
-  // FIXME: Humm should this be real time or the cutoff time from above?
-  myDatabase->timePurge(Time::CurrentTime(), myMaximumHistory);
+  // Expire observations using the same pinned sync time `p` used for `cutoff` above.
+  myDatabase->timePurge(p, myMaximumHistory);
   fLogInfo("{}", timepurge);
 
   auto& part = myPartitionInfo.getSelectedPartition();
@@ -357,6 +357,7 @@ RAPIOFusionTwoAlg::mergeAndWriteOutput(const Time& /*n*/, const Time& p)
   }
 } 
 
+#ifndef RAPIO_NO_MAIN
 int
 main(int argc, char * argv[])
 {
@@ -365,3 +366,4 @@ main(int argc, char * argv[])
 
   alg.executeFromArgs(argc, argv);
 }
+#endif
