@@ -384,4 +384,83 @@ BOOST_AUTO_TEST_CASE(TEST_SPARSE_N2D)
   fLogInfo("N2D Sparsification passed without memory corruption!");
 }
 
+BOOST_AUTO_TEST_CASE(TEST_SPARSE_N2D_NULL_SLICES)
+{
+  const Time t = Time::CurrentTime();
+  const LLH nw(35.0, -97.0, 0.0);
+  constexpr size_t dimZ = 4, dimX = 3, dimY = 4;
+
+  IOConfig keys;
+  keys.setSparseMode(IOConfig::SparseMode::Force);
+
+  // (a) Null slice at z=0 and z=2 with matching value 42.0f across gap
+  {
+    auto grid = LatLonHeightGrid::Create("TestNullN2D", "dBZ", nw, t, 0.01f, 0.01f, dimY, dimX, dimZ);
+    grid->deleteArrayName(Constants::PrimaryDataName);
+
+    auto slice1 = std::make_shared<Array<float, 2> >(std::vector<size_t>{ dimY, dimX });
+    auto slice3 = std::make_shared<Array<float, 2> >(std::vector<size_t>{ dimY, dimX });
+    slice1->fill(Constants::MissingData);
+    slice3->fill(Constants::MissingData);
+    slice1->ref()[dimY - 1][dimX - 1] = 42.0f;
+    slice3->ref()[0][0]               = 42.0f;
+
+    std::vector<std::shared_ptr<Array<float, 2> > > slices = { nullptr, slice1, nullptr, slice3 };
+    BOOST_REQUIRE(SparseEncoder::sparse3DN(*grid, keys, slices));
+    BOOST_CHECK_EQUAL(grid->getDataType(), "SparseLatLonHeightGrid");
+
+    auto pixels = grid->getFloat1D(Constants::PrimaryDataName);
+    BOOST_REQUIRE(pixels != nullptr);
+    BOOST_CHECK_EQUAL(pixels->ref().size(), size_t(2));
+
+    SparseEncoder::unsparse3D(*grid, dimY, dimX, dimZ, keys);
+    auto out = grid->getFloat3D();
+    BOOST_REQUIRE(out != nullptr);
+    for (size_t z = 0; z < dimZ; ++z) {
+      for (size_t y = 0; y < dimY; ++y) {
+        for (size_t x = 0; x < dimX; ++x) {
+          const bool expectVal = ((z == 1) && (y == dimY - 1) && (x == dimX - 1)) ||
+            ((z == 3) && (y == 0) && (x == 0));
+          BOOST_CHECK_EQUAL(out->ref()[z][y][x], expectVal ? 42.0f : Constants::MissingData);
+        }
+      }
+    }
+  }
+
+  // (b) All-null slices vector
+  {
+    auto grid = LatLonHeightGrid::Create("TestAllNullN2D", "dBZ", nw, t, 0.01f, 0.01f, dimY, dimX, 2);
+    grid->deleteArrayName(Constants::PrimaryDataName);
+
+    std::vector<std::shared_ptr<Array<float, 2> > > slices = { nullptr, nullptr };
+    BOOST_REQUIRE(SparseEncoder::sparse3DN(*grid, keys, slices));
+    BOOST_CHECK_EQUAL(grid->getDataType(), "SparseLatLonHeightGrid");
+
+    SparseEncoder::unsparse3D(*grid, dimY, dimX, 2, keys);
+    auto out = grid->getFloat3D();
+    BOOST_REQUIRE(out != nullptr);
+    for (size_t z = 0; z < 2; ++z) {
+      for (size_t y = 0; y < dimY; ++y) {
+        for (size_t x = 0; x < dimX; ++x) {
+          BOOST_CHECK_EQUAL(out->ref()[z][y][x], Constants::MissingData);
+        }
+      }
+    }
+  }
+
+  // (c) Mismatched slice dimensions must fail cleanly
+  {
+    auto grid = LatLonHeightGrid::Create("TestMismatchN2D", "dBZ", nw, t, 0.01f, 0.01f, dimY, dimX, 2);
+    grid->deleteArrayName(Constants::PrimaryDataName);
+
+    auto s0 = std::make_shared<Array<float, 2> >(std::vector<size_t>{ dimY, dimX });
+    auto s1 = std::make_shared<Array<float, 2> >(std::vector<size_t>{ dimY + 1, dimX });
+    s0->fill(Constants::MissingData);
+    s1->fill(Constants::MissingData);
+
+    std::vector<std::shared_ptr<Array<float, 2> > > slices = { s0, s1 };
+    BOOST_CHECK(!SparseEncoder::sparse3DN(*grid, keys, slices));
+  }
+}
+
 BOOST_AUTO_TEST_SUITE_END()

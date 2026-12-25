@@ -16,6 +16,7 @@
 
 #include <cstdio>
 #include <string>
+#include <type_traits>
 #include <vector>
 #include <cmath>
 
@@ -192,6 +193,100 @@ BOOST_AUTO_TEST_CASE(STAGE2DATA_STREAMREADWRITE)
   // Reset global mode and clean up
   FusionBinaryTable::myStreamRead = false;
   remove(filename.c_str());
+}
+
+BOOST_AUTO_TEST_CASE(FUSION_BINARY_TABLE_RULE_OF_FIVE)
+{
+  static_assert(!std::is_copy_constructible<FusionBinaryTable>::value,
+    "FusionBinaryTable must not be copy-constructible");
+  static_assert(!std::is_copy_assignable<FusionBinaryTable>::value,
+    "FusionBinaryTable must not be copy-assignable");
+  static_assert(std::is_nothrow_move_constructible<FusionBinaryTable>::value,
+    "FusionBinaryTable must be nothrow move-constructible");
+  static_assert(std::is_nothrow_move_assignable<FusionBinaryTable>::value,
+    "FusionBinaryTable must be nothrow move-assignable");
+
+  const std::string fileA = "test_fusion_move_a.raw";
+  const std::string fileB = "test_fusion_move_b.raw";
+
+  auto writeSample = [](const std::string& path, float baseVal) {
+    FusionBinaryTable::myStreamRead = false;
+    FusionBinaryTable out;
+    out.setString("Radarname", "KTLX");
+    out.setString("Typename", "Reflectivity");
+    out.setUnits("dBZ");
+    out.setTime(Time(1700000000, 0.0));
+    out.add(baseVal + 1.0f, 1.0f, 0, 0, 0);
+    out.add(baseVal + 2.0f, 1.0f, 1, 0, 0);
+    out.add(baseVal + 3.0f, 1.0f, 2, 0, 0);
+    FILE * fp = fopen(path.c_str(), "wb");
+    BOOST_REQUIRE(fp != nullptr);
+    BOOST_REQUIRE(out.writeBlock(fp));
+    fclose(fp);
+  };
+
+  writeSample(fileA, 10.0f);
+  writeSample(fileB, 100.0f);
+
+  FusionBinaryTable::myStreamRead = true;
+
+  // 1. Move-construct mid-stream and verify moved-from can be destroyed safely.
+  {
+    FusionBinaryTable src;
+    FILE * fp = fopen(fileA.c_str(), "rb");
+    BOOST_REQUIRE(fp != nullptr);
+    BOOST_REQUIRE(src.readBlock(fileA, fp));
+    fclose(fp);
+
+    float n = 0.0f, d = 0.0f;
+    short x = 0, y = 0, z = 0;
+    BOOST_REQUIRE(src.get(n, d, x, y, z));
+    BOOST_CHECK_CLOSE(n, 11.0f, 1e-4);
+
+    FusionBinaryTable moved(std::move(src));
+    // Moved-from table should be safely exhausted without touching the transferred FILE*.
+    BOOST_CHECK(!src.get(n, d, x, y, z));
+
+    // Moved-to table continues seamlessly from row 2.
+    BOOST_REQUIRE(moved.get(n, d, x, y, z));
+    BOOST_CHECK_CLOSE(n, 12.0f, 1e-4);
+    BOOST_REQUIRE(moved.get(n, d, x, y, z));
+    BOOST_CHECK_CLOSE(n, 13.0f, 1e-4);
+    BOOST_CHECK(!moved.get(n, d, x, y, z));
+  }
+
+  // 2. Move-assign onto a table that already has an open FILE* handle.
+  {
+    FusionBinaryTable target;
+    FILE * fpA = fopen(fileA.c_str(), "rb");
+    BOOST_REQUIRE(fpA != nullptr);
+    BOOST_REQUIRE(target.readBlock(fileA, fpA));
+    fclose(fpA);
+
+    FusionBinaryTable source;
+    FILE * fpB = fopen(fileB.c_str(), "rb");
+    BOOST_REQUIRE(fpB != nullptr);
+    BOOST_REQUIRE(source.readBlock(fileB, fpB));
+    fclose(fpB);
+
+    float n = 0.0f, d = 0.0f;
+    short x = 0, y = 0, z = 0;
+    BOOST_REQUIRE(target.get(n, d, x, y, z)); // opens fileA handle
+    BOOST_REQUIRE(source.get(n, d, x, y, z)); // opens fileB handle
+    BOOST_CHECK_CLOSE(n, 101.0f, 1e-4);
+
+    target = std::move(source);
+    BOOST_CHECK(!source.get(n, d, x, y, z));
+    BOOST_REQUIRE(target.get(n, d, x, y, z));
+    BOOST_CHECK_CLOSE(n, 102.0f, 1e-4);
+    BOOST_REQUIRE(target.get(n, d, x, y, z));
+    BOOST_CHECK_CLOSE(n, 103.0f, 1e-4);
+    BOOST_CHECK(!target.get(n, d, x, y, z));
+  }
+
+  FusionBinaryTable::myStreamRead = false;
+  remove(fileA.c_str());
+  remove(fileB.c_str());
 }
 
 BOOST_AUTO_TEST_SUITE_END()

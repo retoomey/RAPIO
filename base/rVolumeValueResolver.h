@@ -24,6 +24,9 @@ public:
   /** Create IO class */
   VolumeValueIO(){ };
 
+  virtual
+  ~VolumeValueIO() = default;
+
   /** Initialize a volume value IO for sending data.  Typically called by stage1 to
    * prepare to send the grid resolved values */
   virtual bool

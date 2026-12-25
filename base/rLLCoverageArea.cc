@@ -4,6 +4,7 @@
 #include "rLL.h"
 #include "rError.h"
 
+#include <cmath>
 #include <iostream>
 #include <map>
 
@@ -553,6 +554,14 @@ LLCoverageArea::parse(std::string_view grid, std::string_view t, std::string_vie
     }
     if (nwLonDegs >= seLonDegs) {
       fLogSevere("Grid nw longitude should be less than the se longitude");
+      failed = true;
+    }
+    if (!std::isfinite(latSpacingDegs) || (latSpacingDegs <= 0.0)) {
+      fLogSevere("Grid latitude spacing must be finite and > 0 (got {})", latSpacingDegs);
+      failed = true;
+    }
+    if (!std::isfinite(lonSpacingDegs) || (lonSpacingDegs <= 0.0)) {
+      fLogSevere("Grid longitude spacing must be finite and > 0 (got {})", lonSpacingDegs);
       failed = true;
     }
   }

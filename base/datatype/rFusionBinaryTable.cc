@@ -30,6 +30,97 @@ FusionBinaryTable::~FusionBinaryTable()
   }
 }
 
+FusionBinaryTable::FusionBinaryTable(FusionBinaryTable&& other) noexcept
+  : BinaryTable(std::move(other)),
+    myVersionID(other.myVersionID),
+    myMissingMode(other.myMissingMode),
+    myValueSize(other.myValueSize),
+    myMissingSize(other.myMissingSize),
+    myDataPosition(other.myDataPosition),
+    myFilePath(std::move(other.myFilePath)),
+    myFile(other.myFile),
+    myValueAt(other.myValueAt),
+    myMissingAt(other.myMissingAt),
+    myRLECounter(other.myRLECounter),
+    myXBlock(other.myXBlock),
+    myYBlock(other.myYBlock),
+    myZBlock(other.myZBlock),
+    myLengthBlock(other.myLengthBlock),
+    myNums(std::move(other.myNums)),
+    myDems(std::move(other.myDems)),
+    myXs(std::move(other.myXs)),
+    myYs(std::move(other.myYs)),
+    myZs(std::move(other.myZs)),
+    myXMissings(std::move(other.myXMissings)),
+    myYMissings(std::move(other.myYMissings)),
+    myZMissings(std::move(other.myZMissings)),
+    myLMissings(std::move(other.myLMissings))
+{
+  other.myFile         = nullptr;
+  other.myDataPosition = 0;
+  other.myValueSize    = 0;
+  other.myMissingSize  = 0;
+  other.myValueAt      = 0;
+  other.myMissingAt    = 0;
+  other.myRLECounter   = 0;
+  other.myXBlock       = 0;
+  other.myYBlock       = 0;
+  other.myZBlock       = 0;
+  other.myLengthBlock  = 0;
+}
+
+FusionBinaryTable&
+FusionBinaryTable::operator=(FusionBinaryTable&& other) noexcept
+{
+  if (this == &other) {
+    return *this;
+  }
+
+  if (myFile != nullptr) {
+    fclose(myFile);
+    myFile = nullptr;
+  }
+
+  BinaryTable::operator=(std::move(other));
+  myVersionID    = other.myVersionID;
+  myMissingMode  = other.myMissingMode;
+  myValueSize    = other.myValueSize;
+  myMissingSize  = other.myMissingSize;
+  myDataPosition = other.myDataPosition;
+  myFilePath     = std::move(other.myFilePath);
+  myFile         = other.myFile;
+  myValueAt      = other.myValueAt;
+  myMissingAt    = other.myMissingAt;
+  myRLECounter   = other.myRLECounter;
+  myXBlock       = other.myXBlock;
+  myYBlock       = other.myYBlock;
+  myZBlock       = other.myZBlock;
+  myLengthBlock  = other.myLengthBlock;
+  myNums         = std::move(other.myNums);
+  myDems         = std::move(other.myDems);
+  myXs           = std::move(other.myXs);
+  myYs           = std::move(other.myYs);
+  myZs           = std::move(other.myZs);
+  myXMissings    = std::move(other.myXMissings);
+  myYMissings    = std::move(other.myYMissings);
+  myZMissings    = std::move(other.myZMissings);
+  myLMissings    = std::move(other.myLMissings);
+
+  other.myFile         = nullptr;
+  other.myDataPosition = 0;
+  other.myValueSize    = 0;
+  other.myMissingSize  = 0;
+  other.myValueAt      = 0;
+  other.myMissingAt    = 0;
+  other.myRLECounter   = 0;
+  other.myXBlock       = 0;
+  other.myYBlock       = 0;
+  other.myZBlock       = 0;
+  other.myLengthBlock  = 0;
+
+  return *this;
+}
+
 void
 FusionBinaryTable::rewind()
 {

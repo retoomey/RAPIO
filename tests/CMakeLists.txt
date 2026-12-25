@@ -17,6 +17,7 @@ set(RAPIO_TESTS
   rTestBinaryIO
   rTestBitset
   rTestColorMap
+  rTestEXEWatcher
   rTestFactory
   rTestFakeGenerator
   rTestGrid

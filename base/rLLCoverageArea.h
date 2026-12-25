@@ -23,7 +23,7 @@ class LLCoverageArea
 public:
 
   /** Create a blank coverage grid */
-  LLCoverageArea(){ };
+  LLCoverageArea() = default;
 
   /** Create a coverage grid */
   LLCoverageArea(AngleDegs north, AngleDegs west, AngleDegs south, AngleDegs east, AngleDegs southDelta,
@@ -142,24 +142,24 @@ public:
 
 protected:
   // Angles of the four sides
-  AngleDegs nwLat; ///< North side of box
-  AngleDegs nwLon; ///< West side of box
-  AngleDegs seLat; ///< South side of box
-  AngleDegs seLon; ///< East side of box
+  AngleDegs nwLat = 0.0; ///< North side of box
+  AngleDegs nwLon = 0.0; ///< West side of box
+  AngleDegs seLat = 0.0; ///< South side of box
+  AngleDegs seLon = 0.0; ///< East side of box
 
   // Marching information
-  AngleDegs latSpacing; ///< Spacing per cell east to west
-  AngleDegs lonSpacing; ///< Spacing per cell north to south
+  AngleDegs latSpacing = 0.0; ///< Spacing per cell east to west
+  AngleDegs lonSpacing = 0.0; ///< Spacing per cell north to south
 
   // Index information
-  size_t startX; ///< Starting grid X or longitude cell
-  size_t startY; ///< Starting grid Y or latitude cell
+  size_t startX = 0; ///< Starting grid X or longitude cell
+  size_t startY = 0; ///< Starting grid Y or latitude cell
 
-  size_t numX; ///< Total number of longitude cells
-  size_t numY; ///< Total number of latitude cells
+  size_t numX = 0; ///< Total number of longitude cells
+  size_t numY = 0; ///< Total number of latitude cells
 
-  LengthKMs latKMPerPixel; ///< Estimate of KMs per cell in latitude
-  LengthKMs lonKMPerPixel; ///< Estimate of KMS per cell in longitude
+  LengthKMs latKMPerPixel = 0.0; ///< Estimate of KMs per cell in latitude
+  LengthKMs lonKMPerPixel = 0.0; ///< Estimate of KMS per cell in longitude
 
   /** An optional collection of heights in meters */
   std::vector<double> heightsKM;

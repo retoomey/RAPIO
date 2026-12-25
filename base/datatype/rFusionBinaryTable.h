@@ -26,6 +26,16 @@ public:
    * necessarily finish reading. */
   ~FusionBinaryTable();
 
+  /** Non-copyable: owns raw FILE* streaming handle. */
+  FusionBinaryTable(const FusionBinaryTable&) = delete;
+  FusionBinaryTable& operator=(const FusionBinaryTable&) = delete;
+
+  /** Move-construct, transferring ownership of any open FILE* handle. */
+  FusionBinaryTable(FusionBinaryTable&& other) noexcept;
+
+  /** Move-assign, closing any currently open FILE* before transferring ownership. */
+  FusionBinaryTable& operator=(FusionBinaryTable&& other) noexcept;
+
   /** Read as a stream using get() vs reading into storage.  This
    * is for reading massive datasets.  The default is false  */
   static bool myStreamRead;

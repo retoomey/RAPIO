@@ -359,15 +359,37 @@ SparseEncoder::sparse3DN(DataGrid& grid, IOConfig& keys, const std::vector<std::
   if (grids.empty()) { return false; }
 
   const size_t sizeZ = grids.size();
-  const size_t sizeX = grids[0]->getX();
-  const size_t sizeY = grids[0]->getY();
+  size_t sizeX       = 0;
+  size_t sizeY       = 0;
+  bool foundShape    = false;
+
+  for (size_t z = 0; z < sizeZ; ++z) {
+    if (!grids[z]) { continue; }
+    if (!foundShape) {
+      sizeX      = grids[z]->getX();
+      sizeY      = grids[z]->getY();
+      foundShape = true;
+    } else if ((grids[z]->getX() != sizeX) || (grids[z]->getY() != sizeY)) {
+      fLogSevere("SparseEncoder::sparse3DN: slice {} shape ({}x{}) differs from expected ({}x{}).",
+        z, grids[z]->getX(), grids[z]->getY(), sizeX, sizeY);
+      return false;
+    }
+  }
+
+  if ((sizeZ > 32767) || (sizeX > 32767) || (sizeY > 32767)) {
+    fLogSevere("Grid dimension ({}x{}x{}) exceeds max short (32767). Cannot sparse.", sizeZ, sizeX, sizeY);
+    return false;
+  }
 
   float backgroundValue = Constants::MissingData;
   size_t neededPixels   = 0;
   float lastValue       = backgroundValue;
 
   for (size_t z = 0; z < sizeZ; z++) {
-    if (!grids[z]) { continue; }
+    if (!grids[z]) {
+      lastValue = backgroundValue;
+      continue;
+    }
     auto& array = grids[z]->ref();
     for (size_t x = 0; x < sizeX; x++) {
       for (size_t y = 0; y < sizeY; y++) {
@@ -380,7 +402,8 @@ SparseEncoder::sparse3DN(DataGrid& grid, IOConfig& keys, const std::vector<std::
     }
   }
 
-  grid.addDim("pixel", neededPixels);
+  const size_t pixelDim = std::max<size_t>(neededPixels, 1);
+  grid.addDim("pixel", pixelDim);
   size_t dimIndex = grid.getDims().size() - 1;
 
   auto& pixels = grid.addFloat1DRef(Constants::PrimaryDataName, grid.getUnits(), { dimIndex });
@@ -390,28 +413,39 @@ SparseEncoder::sparse3DN(DataGrid& grid, IOConfig& keys, const std::vector<std::
   auto& pixel_x = grid.addShort1DRef("pixel_x", Units, { dimIndex });
   auto& counts  = grid.addInt1DRef("pixel_count", Units, { dimIndex });
 
-  lastValue = backgroundValue;
-  size_t at = 0;
+  if (neededPixels == 0) {
+    pixels[0]  = backgroundValue;
+    pixel_z[0] = 0;
+    pixel_x[0] = 0;
+    pixel_y[0] = 0;
+    counts[0]  = 1;
+  } else {
+    lastValue = backgroundValue;
+    size_t at = 0;
 
-  for (size_t z = 0; z < sizeZ; z++) {
-    if (!grids[z]) { continue; }
-    auto& array = grids[z]->ref();
-    for (size_t x = 0; x < sizeX; x++) {
-      for (size_t y = 0; y < sizeY; y++) {
-        float v = array[x][y];
-        if (v != backgroundValue) {
-          if (v == lastValue) {
-            ++counts[at - 1];
-          } else {
-            pixel_z[at] = z;
-            pixel_x[at] = x;
-            pixel_y[at] = y;
-            pixels[at]  = v;
-            counts[at]  = 1;
-            ++at;
+    for (size_t z = 0; z < sizeZ; z++) {
+      if (!grids[z]) {
+        lastValue = backgroundValue;
+        continue;
+      }
+      auto& array = grids[z]->ref();
+      for (size_t x = 0; x < sizeX; x++) {
+        for (size_t y = 0; y < sizeY; y++) {
+          float v = array[x][y];
+          if (v != backgroundValue) {
+            if (v == lastValue) {
+              ++counts[at - 1];
+            } else {
+              pixel_z[at] = static_cast<short>(z);
+              pixel_x[at] = static_cast<short>(x);
+              pixel_y[at] = static_cast<short>(y);
+              pixels[at]  = v;
+              counts[at]  = 1;
+              ++at;
+            }
           }
+          lastValue = v;
         }
-        lastValue = v;
       }
     }
   }

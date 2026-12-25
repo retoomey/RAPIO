@@ -64,11 +64,15 @@ LLHGridN2D::Clone() const
 void
 LLHGridN2D::deep_copy(std::shared_ptr<LLHGridN2D> nsp) const
 {
+  if (!nsp) { return; }
+
   LatLonHeightGrid::deep_copy(nsp);
 
-  // Clone our grids...
-  for (auto g:myGrids) {
-    nsp->myGrids.push_back(g->Clone());
+  // Clone our grids, preserving lazy nullptr slots...
+  nsp->myGrids.clear();
+  nsp->myGrids.reserve(myGrids.size());
+  for (const auto& g : myGrids) {
+    nsp->myGrids.push_back(g ? g->Clone() : nullptr);
   }
 }
 
@@ -111,10 +115,12 @@ LLHGridN2D::setUnits(std::string_view units, std::string_view name)
 {
   DataGrid::setUnits(units, name);
 
-  // Echo primary to our N layers...
+  // Echo primary to our materialized N layers (lazy layers inherit getUnits() in get(i))...
   if (name == Constants::PrimaryDataName) {
-    for (auto& g:myGrids) {
-      g->setUnits(units, name);
+    for (auto& g : myGrids) {
+      if (g != nullptr) {
+        g->setUnits(units, name);
+      }
     }
   }
 }
@@ -152,8 +158,11 @@ LLHGridN2D::fillPrimary(float value)
   for (size_t i = 0; i < size; i++) {
     auto g = myGrids[i];
     if (g == nullptr) { g = get(i); }
+    if (g == nullptr) { continue; }
     auto array = g->getFloat2D();
-    array->fill(value);
+    if (array != nullptr) {
+      array->fill(value);
+    }
   }
 }
 
@@ -165,7 +174,7 @@ LLHGridN2D::preWrite(IOConfig& keys)
   arrays.reserve(myGrids.size());
   for (size_t i = 0; i < myGrids.size(); i++) {
     auto g = myGrids[i] ? myGrids[i] : get(i);
-    arrays.push_back(g->getFloat2D());
+    arrays.push_back(g ? g->getFloat2D() : nullptr);
   }
   SparseEncoder::sparse3DN(*this, keys, arrays);
 }

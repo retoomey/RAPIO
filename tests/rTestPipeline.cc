@@ -1,8 +1,11 @@
 #define BOOST_TEST_MODULE PipelineTestSuite
 #include "rBOOSTTest.h"
 #include "rArrayPipeline.h"
+#include "rPercentFilter.h"
 #include "rConstants.h"
 #include "rArray.h"
+
+#include <limits>
 
 using namespace rapio;
 
@@ -304,6 +307,65 @@ BOOST_AUTO_TEST_CASE(TEST_OPENCV_DILATE)
   BOOST_CHECK_EQUAL(data[2][2], 100.0f);
   BOOST_CHECK_EQUAL(data[1][1], static_cast<float>(Constants::MissingData));
   #endif // ifdef HAVE_OPENCV
+}
+
+BOOST_AUTO_TEST_CASE(TEST_PERCENT_EDGE_CASES)
+{
+  ArrayPipeline::introduceSelf();
+
+  // 1. Negative half-size must be rejected by parseOptions().
+  {
+    PercentFilter pf;
+    BOOST_CHECK(!pf.parseOptions("50:-1"));
+    BOOST_CHECK(!pf.parseOptions("50:1:0.5:-2"));
+  }
+
+  // 2. DataUnavailable must be ignored as a sentinel, not treated as a valid value.
+  {
+    auto pipeline = ArrayPipeline::create("percent:50:1:0.1");
+    BOOST_REQUIRE(pipeline);
+
+    auto src = Arrays::CreateFloat2D(3, 3);
+    src->fill(static_cast<float>(Constants::DataUnavailable));
+    auto& data = src->ref();
+    data[1][1] = 25.0f;
+    data[1][2] = 25.0f;
+
+    pipeline->processInPlace(src);
+    BOOST_CHECK_EQUAL(data[1][1], 25.0f);
+  }
+
+  // 3. NaN and RangeFolded must be excluded before std::nth_element().
+  {
+    auto pipeline = ArrayPipeline::create("percent:50:1:0.1");
+    BOOST_REQUIRE(pipeline);
+
+    auto src = Arrays::CreateFloat2D(3, 3);
+    src->fill(15.0f);
+    auto& data = src->ref();
+    data[0][0] = std::numeric_limits<float>::quiet_NaN();
+    data[0][1] = static_cast<float>(Constants::RangeFolded);
+
+    pipeline->processInPlace(src);
+    BOOST_CHECK_EQUAL(data[1][1], 15.0f);
+  }
+
+  // 4. minFill == 0 on all-MissingData array must not underflow to SIZE_MAX.
+  {
+    auto pipeline = ArrayPipeline::create("percent:50:1:0");
+    BOOST_REQUIRE(pipeline);
+
+    auto src = Arrays::CreateFloat2D(4, 4);
+    src->fill(static_cast<float>(Constants::MissingData));
+    auto& data = src->ref();
+
+    pipeline->processInPlace(src);
+    for (int i = 0; i < 4; ++i) {
+      for (int j = 0; j < 4; ++j) {
+        BOOST_CHECK_EQUAL(data[i][j], static_cast<float>(Constants::MissingData));
+      }
+    }
+  }
 }
 
 BOOST_AUTO_TEST_SUITE_END()
